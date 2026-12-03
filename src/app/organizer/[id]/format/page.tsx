@@ -1,3 +1,4 @@
+import { TournamentStatusBadge } from "@/components/tournament/status-badge";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
@@ -11,7 +12,7 @@ import { FORMAT_ERROR_KEYS, storedResultSchema, type StoredResult } from "@/lib/
 import { getI18n } from "@/lib/i18n/server";
 import { loadPlanning } from "@/lib/organizer/load";
 import { createClient } from "@/lib/supabase/server";
-import { canEditTournament } from "@/lib/tournaments/schemas";
+import { canEditTournament, isFormatLocked } from "@/lib/tournaments/schemas";
 import { chooseProposal, generateProposals } from "./actions";
 
 export default function FormatPage({ params, searchParams }: PageProps<"/organizer/[id]/format">) {
@@ -57,7 +58,8 @@ async function Content({
   const { data: sport } = await supabase.from("disciplines").select("default_rules").eq("id", tournament.discipline_id).maybeSingle();
 
   const planning = await loadPlanning(id);
-  const canEdit = canEditTournament(tournament.status, isAdmin === true);
+  const locked = isFormatLocked(tournament.status);
+  const canEdit = !locked && canEditTournament(tournament.status, isAdmin === true);
   const errorKey = FORMAT_ERROR_KEYS.find((key) => key === query.error);
   const parsed = latest ? storedResultSchema.safeParse(latest.result) : null;
   const result: StoredResult | null = parsed?.success ? parsed.data : null;
@@ -95,8 +97,8 @@ async function Content({
       <OrganizerNav id={id} current="format" />
       <header>
         <h1 className="text-xl font-semibold">{f.title}</h1>
-        <p className="text-sm text-muted-foreground">{tournament.name}</p>
-        <p className="mt-2 text-sm text-muted-foreground">{f.intro}</p>
+        <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">{tournament.name} <TournamentStatusBadge tournamentId={id} /></p>
+        {locked ? null : <p className="mt-2 text-sm text-muted-foreground">{f.intro}</p>}
       </header>
 
       {query.generated === "1" ? (
@@ -132,9 +134,9 @@ async function Content({
         </Link>
       </section>
 
-      <FormatSyncNotice tournamentId={id} planning={planning} canApply={canEdit} showInSync={query.planned === "1"} />
+      {locked ? null : <FormatSyncNotice tournamentId={id} planning={planning} canApply={canEdit} showInSync={query.planned === "1"} />}
 
-      {canEdit ? (
+      {locked ? null : canEdit ? (
         <form action={generateProposals} className="flex flex-col gap-2">
           <input type="hidden" name="tournamentId" value={id} />
           <div>
@@ -146,7 +148,33 @@ async function Content({
         <p className="text-sm text-muted-foreground">{f.readOnly}</p>
       )}
 
-      {result ? (
+      {locked && result && latest?.chosen_index != null && result.accepted[latest.chosen_index] ? (
+        <section className="flex flex-col gap-3">
+          <h2 className="font-medium">{f.retainedTitle}</h2>
+          {(() => {
+            const proposal = result.accepted[latest.chosen_index];
+            return (
+              <div className="flex flex-col gap-3 rounded-lg border p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-medium">{proposal.title}</h3>
+                  <span className="rounded-full border px-2 py-0.5 text-xs">{f.chosen}</span>
+                </div>
+                <p className="text-sm">{proposal.summary}</p>
+                <ul className="list-disc pl-5 text-sm">
+                  {describe(proposal.overrides).map((part) => (
+                    <li key={part}>{part}</li>
+                  ))}
+                </ul>
+                <p className="text-sm text-muted-foreground">
+                  {proposal.feasibility.matchCount} {f.matches} · {proposal.feasibility.poolSizes.join(" / ")} · {f.forTeams.replace("{teams}", String(proposal.feasibility.teams))}
+                </p>
+              </div>
+            );
+          })()}
+        </section>
+      ) : locked ? (
+        <p className="text-sm text-muted-foreground">{f.noneRetained}</p>
+      ) : result ? (
         <>
           <section className="flex flex-col gap-2">
             <h2 className="font-medium">{f.interpretedTitle}</h2>
@@ -189,6 +217,17 @@ async function Content({
                   <p className="text-sm text-muted-foreground">
                     {proposal.feasibility.matchCount} {f.matches} · {f.estimated} {hours(proposal.feasibility.totalMinutes)} · {proposal.feasibility.poolSizes.join(" / ")} · {f.forTeams.replace("{teams}", String(proposal.feasibility.teams))}
                   </p>
+                  {proposal.feasibility.budgetMinutes !== null && proposal.feasibility.budgetMinutes !== undefined ? (
+                    proposal.feasibility.overrunMinutes > 0 ? (
+                      <p className="text-sm font-medium text-amber-700 dark:text-amber-400">
+                        {f.overBudget.replace("{over}", hours(proposal.feasibility.overrunMinutes)).replace("{budget}", hours(proposal.feasibility.budgetMinutes))}
+                      </p>
+                    ) : (
+                      <p className="text-sm font-medium text-green-700 dark:text-green-400">
+                        {f.fitsBudget.replace("{budget}", hours(proposal.feasibility.budgetMinutes))}
+                      </p>
+                    )
+                  ) : null}
                   {proposal.deviations.length > 0 ? (
                     <div className="text-sm">
                       <p className="font-medium">{f.deviations}</p>

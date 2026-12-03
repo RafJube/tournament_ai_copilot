@@ -25,7 +25,8 @@ export function detectConflicts(matches: readonly Match[], options: Options = {}
   for (const m of active) {
     if (!(m.endsAt > m.startsAt)) conflicts.push({ type: "invalid_time", matchId: m.id });
     if (m.teamA === m.teamB) conflicts.push({ type: "same_team", matchId: m.id });
-    if (m.fieldId && unavailable.has(m.fieldId)) {
+    // a match in progress or finished stays on its field: it is history, not something to fix
+    if (m.status === "scheduled" && m.fieldId && unavailable.has(m.fieldId)) {
       conflicts.push({ type: "field_unavailable", matchId: m.id, fieldId: m.fieldId });
     }
   }

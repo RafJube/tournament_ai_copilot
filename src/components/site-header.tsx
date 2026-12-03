@@ -32,9 +32,9 @@ export async function SiteHeader() {
   const functions = user?.functions.map(label).join(" · ") ?? "";
 
   return (
-    <header className="border-b">
-      <nav className="mx-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 text-sm">
-        <Link href="/" className="font-semibold">
+    <header className="border-b-4 border-court bg-card">
+      <nav className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 text-sm">
+        <Link href="/" className="font-display text-xl font-bold uppercase tracking-wide text-primary">
           {t.appName}
         </Link>
         <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
@@ -44,9 +44,15 @@ export async function SiteHeader() {
               {functions ? <span className="truncate text-xs text-muted-foreground">{functions}</span> : null}
             </div>
           ) : null}
-          <Link href="/dashboard" className="text-muted-foreground underline-offset-4 hover:underline">
-            {t.nav.mySpace}
-          </Link>
+          {user ? (
+            <Link href="/dashboard" className="text-muted-foreground underline-offset-4 hover:underline">
+              {t.nav.mySpace}
+            </Link>
+          ) : (
+            <Link href="/login" className="rounded-lg bg-primary px-3 py-1.5 font-semibold text-primary-foreground hover:opacity-90">
+              {t.auth.login}
+            </Link>
+          )}
           <LocaleSwitcher locale={locale} label={t.settings.language} />
           <ThemeToggle toDarkLabel={t.settings.switchToDark} toLightLabel={t.settings.switchToLight} />
         </div>

@@ -1,3 +1,4 @@
+import { scoringProfile, unsupportedOverallCriteria, unsupportedTiebreakers } from "./sportDefinition";
 import { z } from "zod";
 import { resolveRules } from "./rules";
 
@@ -50,7 +51,7 @@ export function checkWithinLimits(rules: unknown, limits: RuleLimits): LimitViol
 
 export type SportRulesResult =
   | { ok: true; limits: RuleLimits }
-  | { ok: false; issue: "defaults_invalid" | "limits_invalid" | "defaults_out_of_limits"; violations?: LimitViolation[] };
+  | { ok: false; issue: "defaults_invalid" | "limits_invalid" | "defaults_out_of_limits" | "tiebreakers_unsupported" | "overall_invalid"; violations?: LimitViolation[] };
 
 // What an admin may save for a sport: the defaults must be a valid rule set, the limits well formed,
 // and the defaults must respect their own limits (otherwise every new tournament would start invalid).
@@ -61,6 +62,12 @@ export function validateSportRules(defaultRules: unknown, ruleLimits: unknown): 
   } catch {
     return { ok: false, issue: "defaults_invalid" };
   }
+  // a tie-breaker the sport cannot compute from what it records would be silently ignored: refuse it instead
+  const profile = scoringProfile(resolved);
+  if (unsupportedTiebreakers(profile, resolved.standings.tiebreakers).length > 0) return { ok: false, issue: "tiebreakers_unsupported" };
+  // the overall-ranking criteria must exist, and there must be at least one
+  const overall = resolved.standings.overall_ranking;
+  if (overall.length === 0 || unsupportedOverallCriteria(overall, profile).length > 0) return { ok: false, issue: "overall_invalid" };
   const limits = ruleLimitsSchema.safeParse(ruleLimits);
   if (!limits.success) return { ok: false, issue: "limits_invalid" };
   const violations = checkWithinLimits(resolved, limits.data);

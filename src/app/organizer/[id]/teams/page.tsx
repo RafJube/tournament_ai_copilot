@@ -1,3 +1,4 @@
+import { TournamentStatusBadge } from "@/components/tournament/status-badge";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
@@ -8,7 +9,8 @@ import { requireTournamentRole } from "@/lib/auth/guards";
 import { getI18n } from "@/lib/i18n/server";
 import { createClient } from "@/lib/supabase/server";
 import { TEAM_STATUSES } from "@/lib/teams/schemas";
-import { setTeamStatus } from "./actions";
+import { isFormatLocked } from "@/lib/tournaments/schemas";
+import { forfeitTeam, setTeamStatus } from "./actions";
 
 export default function OrganizerTeamsPage({ params, searchParams }: PageProps<"/organizer/[id]/teams">) {
   return (
@@ -20,7 +22,7 @@ export default function OrganizerTeamsPage({ params, searchParams }: PageProps<"
   );
 }
 
-const errorKeys = ["nameTaken", "closed", "full", "generic"] as const;
+const errorKeys = ["nameTaken", "closed", "full", "started", "notRunning", "forfeitInvalid", "forfeitConfirm", "needMigration", "generic"] as const;
 
 async function Content({
   params,
@@ -39,11 +41,20 @@ async function Content({
   const errorKey = errorKeys.find((k) => k === errorParam);
 
   const supabase = await createClient();
-  const [{ data: tournament }, { data: teams }] = await Promise.all([
-    supabase.from("tournaments").select("name, slug, capacity").eq("id", id).maybeSingle(),
-    supabase.from("teams").select("id, name, contact_email, status, created_at").eq("tournament_id", id).order("created_at"),
+  const [{ data: tournament }, withForfeit] = await Promise.all([
+    supabase.from("tournaments").select("name, slug, capacity, status").eq("id", id).maybeSingle(),
+    supabase.from("teams").select("id, name, contact_email, status, created_at, forfeited_at").eq("tournament_id", id).order("created_at"),
   ]);
   if (!tournament) notFound();
+  // transitional: before migration 0014 the column does not exist
+  type TeamRow = { id: string; name: string; contact_email: string; status: string; created_at: string; forfeited_at?: string | null };
+  let teams: TeamRow[] | null = withForfeit.data as TeamRow[] | null;
+  if (withForfeit.error) {
+    const plain = await supabase.from("teams").select("id, name, contact_email, status, created_at").eq("tournament_id", id).order("created_at");
+    teams = plain.data as TeamRow[] | null;
+  }
+  const started = isFormatLocked(tournament.status); // running or done: statuses frozen, only a forfeit remains
+  const forfeitCount = typeof query.forfeited === "string" && /^\d+$/.test(query.forfeited) ? Number(query.forfeited) : null;
 
   const rows = teams ?? [];
   const accepted = rows.filter((team) => team.status === "accepted").length;
@@ -56,7 +67,8 @@ async function Content({
       <OrganizerNav id={id} current="teams" />
       <header className="flex flex-col gap-1">
         <h1 className="text-xl font-semibold">{t.organizer.teamsTitle}</h1>
-        <p className="text-sm text-muted-foreground">
+        <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <TournamentStatusBadge tournamentId={id} />
           {tournament.name} · {accepted}
           {tournament.capacity ? ` / ${tournament.capacity}` : ""} {t.organizer.places}
         </p>
@@ -71,6 +83,13 @@ async function Content({
         </p>
       ) : null}
 
+      {forfeitCount !== null ? (
+        <p role="status" className="rounded-lg border p-3 text-sm">
+          {(forfeitCount === 1 ? t.organizer.forfeitDone : t.organizer.forfeitDoneMany).replace("{n}", String(forfeitCount))}
+        </p>
+      ) : null}
+      {started ? <p className="rounded-lg border border-amber-500/60 p-3 text-sm">{t.organizer.startedNote}</p> : null}
+
       {sorted.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t.organizer.noTeams}</p>
       ) : (
@@ -82,10 +101,30 @@ async function Content({
                   <p className="font-medium">{team.name}</p>
                   <p className="text-sm text-muted-foreground">{team.contact_email}</p>
                 </div>
-                <span className="rounded-full border px-2 py-0.5 text-xs">
-                  {t.teams.status[team.status as keyof typeof t.teams.status]}
+                <span className="flex flex-wrap justify-end gap-1">
+                  <span className="rounded-full border px-2 py-0.5 text-xs">
+                    {t.teams.status[team.status as keyof typeof t.teams.status]}
+                  </span>
+                  {team.forfeited_at ? (
+                    <span className="rounded-full border border-destructive/50 px-2 py-0.5 text-xs font-medium text-destructive">{t.organizer.forfeitBadge}</span>
+                  ) : null}
                 </span>
               </div>
+              {started ? (
+                tournament.status === "running" && team.status === "accepted" && !team.forfeited_at ? (
+                  <form action={forfeitTeam} className="flex flex-wrap items-center gap-3">
+                    <input type="hidden" name="teamId" value={team.id} />
+                    <input type="hidden" name="tournamentId" value={id} />
+                    <label className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" name="confirm" required className="size-4 accent-court" />
+                      {t.organizer.forfeitConfirm}
+                    </label>
+                    <Button type="submit" size="sm" variant="outline">
+                      {t.organizer.forfeit}
+                    </Button>
+                  </form>
+                ) : null
+              ) : (
               <form action={setTeamStatus} className="flex flex-wrap gap-2">
                 <input type="hidden" name="teamId" value={team.id} />
                 <input type="hidden" name="tournamentId" value={id} />
@@ -110,6 +149,7 @@ async function Content({
                   </Button>
                 ) : null}
               </form>
+              )}
             </li>
           ))}
         </ul>

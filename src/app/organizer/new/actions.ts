@@ -25,13 +25,15 @@ export async function createTournament(_prev: CreateTournamentState, formData: F
     disciplineId: field(formData, "disciplineId"),
     name: field(formData, "name"),
     startsAt: field(formData, "startsAt"),
+    endsAt: field(formData, "endsAt"),
+    showOverallRanking: field(formData, "showOverallRanking"),
     venue: field(formData, "venue"),
     fieldCount: field(formData, "fieldCount"),
     capacity: field(formData, "capacity"),
     breakMinutes: field(formData, "breakMinutes"),
     formatDescription: field(formData, "formatDescription"),
   });
-  if (!parsed.success) return { error: t.organizer.create.errors.invalid };
+  if (!parsed.success) return { error: parsed.error.issues.some((i) => i.path[0] === "endsAt") ? t.organizer.create.errors.endsBeforeStart : t.organizer.create.errors.invalid };
   const input = parsed.data;
 
   const supabase = await createClient();
@@ -46,6 +48,8 @@ export async function createTournament(_prev: CreateTournamentState, formData: F
       name: input.name,
       discipline_id: input.disciplineId,
       starts_at: input.startsAt.toISOString(),
+      ...(input.endsAt ? { ends_at: input.endsAt.toISOString() } : {}),
+      ...(input.showOverallRanking ? { show_overall_ranking: true } : {}),
       venue: input.venue ?? null,
       capacity: input.capacity,
       rules: buildInitialRules(input.breakMinutes),

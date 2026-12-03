@@ -4,6 +4,8 @@ import {
   buildProposalRequest,
   buildStoredResult,
   callFormatWebhook,
+  constraintsFrom,
+  timeBudget,
   insertErrorKey,
   isWebhookConfigured,
   mergeProposalIntoRules,
@@ -27,7 +29,7 @@ describe("buildProposalRequest", () => {
   it("carries the form constraints, the sport rules and the wish, and nothing personal", () => {
     const r = buildProposalRequest(source);
     expect(r).toEqual({
-      tournament: { name: "Open", capacity: 16, fieldCount: 4, minBreakMinutes: 10 },
+      tournament: { name: "Open", capacity: 16, fieldCount: 4, minBreakMinutes: 10, timeBudgetMinutes: null },
       sport: { slug: "volleyball", name: "Volleyball", defaultRules: volley, ruleLimits: limits },
       description: "4 poules, 5 sets",
       locale: "fr",
@@ -40,6 +42,46 @@ describe("buildProposalRequest", () => {
     expect(r.tournament.minBreakMinutes).toBe(0);
     expect(r.sport.ruleLimits).toEqual({});
     expect(parseLimits({ pool_count: { min: 5, max: 1 } })).toEqual({});
+  });
+});
+
+describe("desired end time", () => {
+  it("timeBudget is the minutes between the start and the desired end, or null", () => {
+    expect(timeBudget("2027-06-12T07:00:00Z", "2027-06-12T15:00:00Z")).toBe(480);
+    expect(timeBudget("2027-06-12T07:00:00Z", null)).toBeNull();
+    expect(timeBudget(null, "2027-06-12T15:00:00Z")).toBeNull();
+    expect(timeBudget("2027-06-12T07:00:00Z", "2027-06-12T07:00:00Z")).toBeNull();
+    expect(timeBudget("2027-06-12T07:00:00Z", "2027-06-12T06:00:00Z")).toBeNull();
+  });
+  it("goes into the request for the model, and into the constraints checked by the code", () => {
+    const r = buildProposalRequest({ ...source, tournament: { ...source.tournament, startsAt: "2027-06-12T07:00:00Z", endsAt: "2027-06-12T15:00:00Z" } });
+    expect(r.tournament.timeBudgetMinutes).toBe(480);
+    expect(constraintsFrom(r).timeBudgetMinutes).toBe(480);
+  });
+  it("flags a proposal that takes longer than the time wanted, and lists the ones that fit first", () => {
+    // 2 pools of 8 take far longer than 8 pools of 2 on 4 fields: pick a budget between the two
+    const request = buildProposalRequest({ ...source, tournament: { ...source.tournament, startsAt: "2027-06-12T07:00:00Z", endsAt: "2027-06-12T12:00:00Z" } });
+    const ai: AiResponse = {
+      interpreted: { rules: {}, notes: [] },
+      proposals: [
+        { title: "Long", summary: "2 poules de 8", rules: { pool_count: 2, match_duration_minutes: 45 }, wish_fit: "alternative", deviations: [] },
+        { title: "Court", summary: "8 poules de 2", rules: { pool_count: 8, match_duration_minutes: 20, break_minutes: 5 }, wish_fit: "alternative", deviations: [] },
+      ],
+    };
+    const result = buildStoredResult(ai, request);
+    const long = result.accepted.find((p) => p.title === "Long")!;
+    const short = result.accepted.find((p) => p.title === "Court")!;
+    expect(long.feasibility.budgetMinutes).toBe(300);
+    expect(long.feasibility.overrunMinutes).toBeGreaterThan(0);
+    expect(long.feasibility.totalMinutes - 300).toBe(long.feasibility.overrunMinutes);
+    expect(short.feasibility.overrunMinutes).toBe(0);
+    expect(result.accepted[0].title).toBe("Court"); // fits: first, although the model listed it second
+  });
+  it("without a desired end nothing is flagged and the order is kept", () => {
+    const request = buildProposalRequest(source);
+    const result = buildStoredResult(goodBody, request);
+    expect(result.accepted.every((p) => p.feasibility.budgetMinutes === null && p.feasibility.overrunMinutes === 0)).toBe(true);
+    expect(result.accepted[0].title).toBe("Fidèle");
   });
 });
 

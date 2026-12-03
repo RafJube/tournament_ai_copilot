@@ -73,3 +73,52 @@ export function rescheduleInOrder(matches: readonly Match[], order: readonly str
   }
   return { ok: true, matches: matches.map((m) => placed.get(m.id) ?? { ...m }) };
 }
+
+// A field becomes unavailable: the matches still to play ("scheduled") that sit on it move to an available field.
+// - a match in progress or finished is NEVER touched (it stays on its field, which keeps blocking that slot);
+// - cancelled matches are left alone, and so are scheduled matches on a field that is still available;
+// - a moved match keeps its time when an available field is free at that time, otherwise it takes the first later
+//   slot (one stride after the other) where a field is free and neither of its teams plays; never earlier;
+// - each match keeps its own duration. Deterministic: matches are handled in chronological order.
+export type RelocateResult =
+  | { ok: true; matches: Match[]; movedIds: string[] }
+  | { ok: false; reason: "no_field" | "no_room" | "invalid_stride" };
+
+export function relocateOffFields(matches: readonly Match[], options: RescheduleOptions): RelocateResult {
+  const available = new Set(options.fieldIds);
+  const stray = matches
+    .filter((m) => m.status === "scheduled" && m.fieldId !== null && !available.has(m.fieldId))
+    .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime() || a.id.localeCompare(b.id));
+  if (stray.length === 0) return { ok: true, matches: matches.map((m) => ({ ...m })), movedIds: [] };
+  if (options.fieldIds.length === 0) return { ok: false, reason: "no_field" };
+  if (!Number.isFinite(options.strideMinutes) || options.strideMinutes <= 0) return { ok: false, reason: "invalid_stride" };
+
+  const moving = new Set(stray.map((m) => m.id));
+  const stride = options.strideMinutes * MINUTE;
+  const maxSlots = options.maxSlots ?? DEFAULT_MAX_SLOTS;
+  const fieldBusy = new Map<string, Interval[]>();
+  const teamBusy = new Map<string, Interval[]>();
+  const occupy = (m: Match, start: number, end: number, fieldId: string | null) => {
+    if (fieldId) fieldBusy.set(fieldId, [...(fieldBusy.get(fieldId) ?? []), [start, end]]);
+    for (const team of new Set([m.teamA, m.teamB])) teamBusy.set(team, [...(teamBusy.get(team) ?? []), [start, end]]);
+  };
+  for (const m of matches) if (m.status !== "cancelled" && !moving.has(m.id)) occupy(m, m.startsAt.getTime(), m.endsAt.getTime(), m.fieldId);
+
+  const placed = new Map<string, Match>();
+  for (const match of stray) {
+    const length = match.endsAt.getTime() - match.startsAt.getTime();
+    let done = false;
+    for (let slot = 0; slot < maxSlots && !done; slot++) {
+      const start = match.startsAt.getTime() + slot * stride;
+      const end = start + length;
+      if (slot > 0 && (overlaps(teamBusy.get(match.teamA), start, end) || overlaps(teamBusy.get(match.teamB), start, end))) continue;
+      const fieldId = options.fieldIds.find((f) => !overlaps(fieldBusy.get(f), start, end));
+      if (fieldId === undefined) continue;
+      occupy(match, start, end, fieldId);
+      placed.set(match.id, { ...match, fieldId, startsAt: new Date(start), endsAt: new Date(end) });
+      done = true;
+    }
+    if (!done) return { ok: false, reason: "no_room" };
+  }
+  return { ok: true, matches: matches.map((m) => placed.get(m.id) ?? { ...m }), movedIds: stray.map((m) => m.id) };
+}

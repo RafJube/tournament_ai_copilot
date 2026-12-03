@@ -7,12 +7,12 @@ begin
   select created_by into v_owner from public.tournaments where id = '00000000-0000-0000-0000-00000000b101';
   if v_owner is null then raise exception 'FAIL S0: the finished tournament has no owner'; end if;
 
-  -- 1. exactly 4 tournaments, all owned by the same account, 4 different sports, replaced (not duplicated) by a second run
+  -- 1. exactly 5 tournaments, all owned by the same account, 5 different sports, replaced (not duplicated) by a second run
   select count(*) into n from public.tournaments where created_by = v_owner;
-  if n <> 4 then raise exception 'FAIL S1a: expected 4 tournaments for the owner, found %', n; end if;
+  if n <> 5 then raise exception 'FAIL S1a: expected 5 tournaments for the owner, found %', n; end if;
   select count(distinct discipline_id) into n from public.tournaments where created_by = v_owner;
-  if n <> 4 then raise exception 'FAIL S1b: expected 4 different sports, found %', n; end if;
-  if (select count(*) from public.tournaments where slug in ('coupe-du-compilateur','tournoi-du-pull-request','challenge-hand-over','badminton-open-source')) <> 4 then
+  if n <> 5 then raise exception 'FAIL S1b: expected 5 different sports, found %', n; end if;
+  if (select count(*) from public.tournaments where slug in ('coupe-du-compilateur','tournoi-du-pull-request','challenge-hand-over','badminton-open-source','volley-des-developpeurs')) <> 5 then
     raise exception 'FAIL S1c: slugs missing or duplicated';
   end if;
 end $$;
@@ -114,14 +114,34 @@ begin
   -- the owner is an organizer of each of them (membership given by the creation trigger)
   -- (a platform admin owner is not given a membership: it already manages everything)
   select count(*) into n from public.tournament_members where user_id = v_owner and role = 'organizer'
-    and tournament_id in ('00000000-0000-0000-0000-00000000b101','00000000-0000-0000-0000-00000000b102','00000000-0000-0000-0000-00000000b103','00000000-0000-0000-0000-00000000b104');
-  if n <> 4 and not (select is_platform_admin from public.profiles where id = v_owner) then
-    raise exception 'FAIL S10a: owner should organize 4 tournaments, organizes %', n;
+    and tournament_id in ('00000000-0000-0000-0000-00000000b101','00000000-0000-0000-0000-00000000b102','00000000-0000-0000-0000-00000000b103','00000000-0000-0000-0000-00000000b104','00000000-0000-0000-0000-00000000b105');
+  if n <> 5 and not (select is_platform_admin from public.profiles where id = v_owner) then
+    raise exception 'FAIL S10a: owner should organize 5 tournaments, organizes %', n;
   end if;
 
-  -- the usual rules still hold on this data: anonymous visitors see the 3 public ones and never the draft
+  -- the usual rules still hold on this data: anonymous visitors see the 4 public ones and never the draft
   set local role anon;
-  select count(*) into n from public.tournaments where slug in ('coupe-du-compilateur','tournoi-du-pull-request','challenge-hand-over','badminton-open-source');
-  if n <> 3 then raise exception 'FAIL S10b: anon should see 3 of the 4 demo tournaments, saw %', n; end if;
+  select count(*) into n from public.tournaments where slug in ('coupe-du-compilateur','tournoi-du-pull-request','challenge-hand-over','badminton-open-source','volley-des-developpeurs');
+  if n <> 4 then raise exception 'FAIL S10b: anon should see 4 of the 5 demo tournaments, saw %', n; end if;
   reset role;
+end $$;
+
+-- S11: the finished volleyball tournament records the points of every set, coherent with the sets won
+do $$
+declare vb uuid := '00000000-0000-0000-0000-00000000b105'; n int;
+begin
+  select count(*) into n from public.matches where tournament_id = vb;
+  if n <> 12 then raise exception 'FAIL S11a: volleyball tournament should have 12 matches, found %', n; end if;
+  if exists (select 1 from public.matches where tournament_id = vb and (status <> 'done' or set_scores is null)) then
+    raise exception 'FAIL S11b: a volleyball match has no set details';
+  end if;
+  if exists (select 1 from public.matches where tournament_id = vb and score_a <> 2 and score_b <> 2) then
+    raise exception 'FAIL S11c: nobody won 2 sets';
+  end if;
+  if (select count(distinct jsonb_array_length(set_scores)) from public.matches where tournament_id = vb) <> 2 then
+    raise exception 'FAIL S11d: expected both 2-set and 3-set matches';
+  end if;
+  if exists (select 1 from public.matches where tournament_id <> vb and set_scores is not null) then
+    raise exception 'FAIL S11e: set scores on another sport';
+  end if;
 end $$;

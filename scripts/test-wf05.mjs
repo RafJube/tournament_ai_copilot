@@ -18,6 +18,7 @@ check("valid input builds a prompt", typeof ok.systemMessage === "string" && ok.
 check("limits and constraints are in DATA", ok.systemMessage.includes('"ruleLimits"') && ok.systemMessage.includes('"minBreakMinutes": 10'));
 check("wish is outside the system message", !ok.systemMessage.includes("4 poules"));
 check("no wish -> explicit marker", run("wf05-prepare.js", { body: { ...base, description: "  " } })[0].json.chatInput.includes("(no wish given)"));
+check("time budget goes into DATA (null when absent)", ok.systemMessage.includes('"timeBudgetMinutes": null') && run("wf05-prepare.js", { body: { ...base, tournament: { ...base.tournament, timeBudgetMinutes: 480 } } })[0].json.systemMessage.includes('"timeBudgetMinutes": 480'));
 check("missing locale defaults to fr", run("wf05-prepare.js", { body: { ...base, locale: "de" } })[0].json.systemMessage.includes('"language": "fr"'));
 
 // invalid
@@ -26,6 +27,8 @@ throws("capacity as string", { ...base, tournament: { ...base.tournament, capaci
 throws("capacity 1", { ...base, tournament: { ...base.tournament, capacity: 1 } });
 throws("fields 0", { ...base, tournament: { ...base.tournament, fieldCount: 0 } });
 throws("negative break", { ...base, tournament: { ...base.tournament, minBreakMinutes: -1 } });
+throws("time budget as string", { ...base, tournament: { ...base.tournament, timeBudgetMinutes: "480" } });
+throws("time budget 5 minutes", { ...base, tournament: { ...base.tournament, timeBudgetMinutes: 5 } });
 throws("bad slug", { ...base, sport: { ...base.sport, slug: "Volley Ball!" } });
 throws("rules as array", { ...base, sport: { ...base.sport, defaultRules: [] } });
 throws("oversized limits", { ...base, sport: { ...base.sport, ruleLimits: { x: "a".repeat(5000) } } });

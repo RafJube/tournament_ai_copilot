@@ -1,3 +1,4 @@
+import { TournamentStatusBadge } from "@/components/tournament/status-badge";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { z } from "zod";
@@ -7,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { requireTournamentRole } from "@/lib/auth/guards";
 import { getI18n } from "@/lib/i18n/server";
+import Link from "next/link";
 import { loadPlanning } from "@/lib/organizer/load";
 import { addField, removeField, setFieldAvailability } from "./actions";
 
@@ -28,19 +30,29 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
 
   const query = await searchParams;
   const errorKey = (Object.keys(t.planning.errors) as (keyof typeof t.planning.errors)[]).find((k) => k === query.error);
-  const { tournament, fields } = await loadPlanning(id);
+  const { tournament, fields, matches } = await loadPlanning(id);
   if (!tournament) notFound();
+
+  const offIds = new Set(fields.filter((f) => !f.is_available).map((f) => f.id));
+  const strayCount = matches.filter((m) => m.status === "scheduled" && m.field_id !== null && offIds.has(m.field_id)).length;
 
   return (
     <>
       <OrganizerNav id={id} current="fields" />
       <header>
         <h1 className="text-xl font-semibold">{t.planning.fields.title}</h1>
-        <p className="text-sm text-muted-foreground">{tournament.name}</p>
+        <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">{tournament.name} <TournamentStatusBadge tournamentId={id} /></p>
       </header>
 
       {errorKey ? (
         <p role="alert" className="rounded-lg border border-destructive/50 p-3 text-sm text-destructive">{t.planning.errors[errorKey]}</p>
+      ) : null}
+
+      {strayCount > 0 ? (
+        <p role="status" className="rounded-lg border border-amber-500/60 p-3 text-sm">
+          {(strayCount === 1 ? t.planning.fields.strayNote : t.planning.fields.strayNoteMany).replace("{n}", String(strayCount))}{" "}
+          <Link href={`/organizer/${id}/schedule`} className="underline underline-offset-4">{t.planning.fields.strayLink}</Link>
+        </p>
       ) : null}
 
       <form action={addField} className="flex items-end gap-2">

@@ -15,11 +15,11 @@ export async function Teams({ pools, unassignedTeams }: Props) {
   }
 
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
       {groups.map((g) => (
-        <section key={g.key} className="rounded-lg border p-3">
-          <h3 className="mb-2 font-medium">{g.title}</h3>
-          <ul className="flex flex-col gap-1 text-sm">
+        <section key={g.key} className="rounded-2xl border bg-card p-4 shadow-sm">
+          <h3 className="mb-2 font-display text-2xl font-bold">{g.title}</h3>
+          <ul className="flex flex-col gap-1 text-base">
             {g.teams.map((team) => (
               <li key={team.id}>{team.name}</li>
             ))}

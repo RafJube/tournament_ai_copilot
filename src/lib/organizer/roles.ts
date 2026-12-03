@@ -1,5 +1,5 @@
 export type TournamentRole = "organizer" | "team_manager";
-export type TournamentRef = { id: string; name: string; slug: string };
+export type TournamentRef = { id: string; name: string; slug: string; status?: string };
 export type MembershipRow = { role: string; tournaments: TournamentRef | TournamentRef[] | null };
 export type TournamentWithRoles = TournamentRef & { roles: TournamentRole[] };
 

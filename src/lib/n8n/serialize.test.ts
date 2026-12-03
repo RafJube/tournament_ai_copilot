@@ -3,14 +3,14 @@ import type { PublicTournament } from "@/lib/tournaments/public";
 import { normalizeName, serializeSchedule, serializeTeams, serializeTournamentList } from "./serialize";
 
 const tournament: PublicTournament = {
-  id: "t1", slug: "open-demo", name: "Open", startsAt: "2027-06-12T07:00:00Z", venue: "Gymnase", status: "open", discipline: "Volleyball",
+  id: "t1", slug: "open-demo", name: "Open", startsAt: "2027-06-12T07:00:00Z", endsAt: null, showOverallRanking: false, venue: "Gymnase", status: "open", discipline: "Volleyball",
   pools: [{ id: "p1", name: "Poule A", teams: [{ id: "a", name: "Les Mouettes" }, { id: "b", name: "Les Requins" }] }],
   unassignedTeams: [{ id: "c", name: "Les Hiboux" }],
   fields: [{ id: "f1", name: "Terrain 1" }],
   standings: null,
   matches: [
-    { id: "m1", poolId: "p1", fieldName: "Terrain 1", teamA: "Les Mouettes", teamB: "Les Requins", teamAId: "a", teamBId: "b", startsAt: "2027-06-12T07:00:00Z", endsAt: "2027-06-12T07:45:00Z", status: "scheduled", scoreA: null, scoreB: null },
-    { id: "m2", poolId: "p1", fieldName: null, teamA: "Les Requins", teamB: "Les Hiboux", teamAId: "b", teamBId: "c", startsAt: "2027-06-12T08:00:00Z", endsAt: "2027-06-12T08:45:00Z", status: "done", scoreA: 2, scoreB: 1 },
+    { id: "m1", poolId: "p1", fieldName: "Terrain 1", teamA: "Les Mouettes", teamB: "Les Requins", teamAId: "a", teamBId: "b", startsAt: "2027-06-12T07:00:00Z", endsAt: "2027-06-12T07:45:00Z", status: "scheduled", scoreA: null, scoreB: null, sets: null, forfeitTeamId: null },
+    { id: "m2", poolId: "p1", fieldName: null, teamA: "Les Requins", teamB: "Les Hiboux", teamAId: "b", teamBId: "c", startsAt: "2027-06-12T08:00:00Z", endsAt: "2027-06-12T08:45:00Z", status: "done", scoreA: 2, scoreB: 1, sets: null, forfeitTeamId: null },
   ],
 };
 
@@ -45,7 +45,7 @@ describe("serializeTeams / serializeTournamentList", () => {
     expect(json).not.toMatch(/@|manager|contact|"id"/);
   });
   it("lists tournaments", () => {
-    const r = serializeTournamentList([{ slug: "open-demo", name: "Open", startsAt: "2027-06-12T07:00:00Z", venue: null }], "en");
+    const r = serializeTournamentList([{ slug: "open-demo", name: "Open", startsAt: "2027-06-12T07:00:00Z", venue: null, status: "open", sport: "Volley", matchesTotal: 0, matchesDone: 0, teamsCount: 0 }], "en");
     expect(r.tournaments[0]).toMatchObject({ slug: "open-demo", date: "Saturday 12 June 2027", venue: null });
   });
 });

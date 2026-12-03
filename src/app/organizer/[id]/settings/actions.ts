@@ -20,11 +20,7 @@ export async function updateTournamentSettings(formData: FormData) {
 
   // RLS (tournaments_update) and the column grants re-check: only status/visibility change here
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("tournaments")
-    .update({ status, is_public: isPublic })
-    .eq("id", tournamentId)
-    .select("id");
+  const { data, error } = await supabase.from("tournaments").update({ status, is_public: isPublic }).eq("id", tournamentId).select("id");
   if (error || !data || data.length !== 1) redirect(`${base}?error=1`);
 
   revalidatePath(base);
@@ -33,10 +29,9 @@ export async function updateTournamentSettings(formData: FormData) {
 }
 
 const field = (formData: FormData, key: string) => formData.get(key) ?? undefined;
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-// Edits every parameter of a tournament, only while it is a draft (the screen is read-only afterwards).
+// Edits the parameters of a tournament (a draft for an organizer, any status for the platform admin).
 export async function updateTournamentDetails(formData: FormData) {
   const idCheck = z.guid().safeParse(formData.get("tournamentId"));
   if (!idCheck.success) redirect("/dashboard");
@@ -49,12 +44,14 @@ export async function updateTournamentDetails(formData: FormData) {
     disciplineId: field(formData, "disciplineId"),
     name: field(formData, "name"),
     startsAt: field(formData, "startsAt"),
+    endsAt: field(formData, "endsAt"),
+    showOverallRanking: field(formData, "showOverallRanking"),
     venue: field(formData, "venue"),
     capacity: field(formData, "capacity"),
     breakMinutes: field(formData, "breakMinutes"),
     formatDescription: field(formData, "formatDescription"),
   });
-  if (!parsed.success) redirect(`${base}?editError=invalid`);
+  if (!parsed.success) redirect(`${base}?editError=${parsed.error.issues.some((i) => i.path[0] === "endsAt") ? "endsBeforeStart" : "invalid"}`);
   const input = parsed.data;
 
   const supabase = await createClient();
@@ -66,19 +63,26 @@ export async function updateTournamentDetails(formData: FormData) {
 
   // only the break changes inside the rules: pool count and the rest are kept
   const rules = { ...(isPlainObject(current.rules) ? current.rules : {}), break_minutes: input.breakMinutes };
-  const { data, error } = await supabase
+  const changes = {
+    name: input.name,
+    discipline_id: input.disciplineId,
+    starts_at: input.startsAt.toISOString(),
+    venue: input.venue ?? null,
+    capacity: input.capacity,
+    rules,
+    format_description: input.formatDescription ?? null,
+  };
+  let result = await supabase
     .from("tournaments")
-    .update({
-      name: input.name,
-      discipline_id: input.disciplineId,
-      starts_at: input.startsAt.toISOString(),
-      venue: input.venue ?? null,
-      capacity: input.capacity,
-      rules,
-      format_description: input.formatDescription ?? null,
-    })
+    .update({ ...changes, ends_at: input.endsAt ? input.endsAt.toISOString() : null, show_overall_ranking: input.showOverallRanking })
     .eq("id", tournamentId)
     .select("id");
+  // transitional: before migrations 0013 / 0015 the columns do not exist (42703, or PGRST204 through the API);
+  // fine as long as nothing was asked for that needs them
+  if ((result.error?.code === "42703" || result.error?.code === "PGRST204") && !input.endsAt && !input.showOverallRanking) {
+    result = await supabase.from("tournaments").update(changes).eq("id", tournamentId).select("id");
+  }
+  const { data, error } = result;
   if (error) redirect(`${base}?editError=${updateErrorKey(error)}`);
   if (!data || data.length !== 1) redirect(`${base}?editError=generic`);
 

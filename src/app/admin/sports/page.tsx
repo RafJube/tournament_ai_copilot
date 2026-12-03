@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { withStandingsDefaults } from "@/domain/sportDefinition";
 import { requireAdmin } from "@/lib/auth/guards";
 import { getI18n } from "@/lib/i18n/server";
 import { SPORT_ERROR_KEYS } from "@/lib/sports/schemas";
@@ -69,7 +70,7 @@ async function Content({ searchParams }: { searchParams: PageProps<"/admin/sport
           </div>
           <div className="flex flex-col gap-2">
             <Label htmlFor="new-defaultRules">{s.defaultRules}</Label>
-            <textarea id="new-defaultRules" name="defaultRules" rows={6} required maxLength={4000} defaultValue={'{\n  "match_duration_minutes": 45\n}'} className={areaClass} />
+            <textarea id="new-defaultRules" name="defaultRules" rows={14} required maxLength={4000} defaultValue={json(withStandingsDefaults({ match_duration_minutes: 45, standings: { win: 3, draw: 1, loss: 0, tiebreakers: [] } }))} className={areaClass} />
             <p className="text-xs text-muted-foreground">{s.defaultRulesHelp}</p>
           </div>
           <div className="flex flex-col gap-2">
@@ -103,7 +104,7 @@ async function Content({ searchParams }: { searchParams: PageProps<"/admin/sport
               </div>
               <div className="flex flex-col gap-2">
                 <Label htmlFor={`rules-${sport.id}`}>{s.defaultRules}</Label>
-                <textarea id={`rules-${sport.id}`} name="defaultRules" rows={8} required maxLength={4000} defaultValue={json(sport.default_rules)} className={areaClass} />
+                <textarea id={`rules-${sport.id}`} name="defaultRules" rows={16} required maxLength={4000} defaultValue={json(withStandingsDefaults(sport.default_rules))} className={areaClass} />
               </div>
               <div className="flex flex-col gap-2">
                 <Label htmlFor={`limits-${sport.id}`}>{s.ruleLimits}</Label>

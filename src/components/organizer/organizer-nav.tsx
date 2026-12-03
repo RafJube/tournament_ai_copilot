@@ -1,11 +1,11 @@
 import Link from "next/link";
 import { getI18n } from "@/lib/i18n/server";
 
-export type OrganizerSection = "teams" | "fields" | "pools" | "schedule" | "format" | "settings";
+export type OrganizerSection = "teams" | "fields" | "pools" | "schedule" | "scores" | "format" | "settings";
 
 export async function OrganizerNav({ id, current }: { id: string; current: OrganizerSection }) {
   const { t } = await getI18n();
-  const items: OrganizerSection[] = ["teams", "fields", "pools", "schedule", "format", "settings"];
+  const items: OrganizerSection[] = ["teams", "fields", "pools", "schedule", "scores", "format", "settings"];
   return (
     <nav aria-label="Organizer" className="flex flex-wrap gap-2 text-sm">
       {items.map((key) => (

@@ -12,6 +12,9 @@ if (typeof t.name !== 'string' || t.name.length < 1 || t.name.length > 120) fail
 if (!isInt(t.capacity, 2, 1000)) fail('tournament.capacity');
 if (!isInt(t.fieldCount, 1, 20)) fail('tournament.fieldCount');
 if (!isInt(t.minBreakMinutes, 0, 240)) fail('tournament.minBreakMinutes');
+// optionnel : temps disponible entre le début et la fin souhaitée (minutes), absent ou null = pas de souhait
+const budget = t.timeBudgetMinutes === undefined || t.timeBudgetMinutes === null ? null : t.timeBudgetMinutes;
+if (budget !== null && !isInt(budget, 15, 10080)) fail('tournament.timeBudgetMinutes');
 if (typeof s.slug !== 'string' || !/^[a-z0-9-]{2,40}$/.test(s.slug)) fail('sport.slug');
 if (typeof s.name !== 'string' || s.name.length < 1 || s.name.length > 80) fail('sport.name');
 if (!isObj(s.defaultRules) || !isObj(s.ruleLimits)) fail('sport rules');
@@ -24,7 +27,7 @@ const locale = body.locale === 'en' ? 'en' : 'fr';
 const wish = description.replaceAll('<<<', '‹‹‹').replaceAll('>>>', '›››');
 const data = JSON.stringify({
   sport: { name: s.name, slug: s.slug, defaultRules: s.defaultRules, ruleLimits: s.ruleLimits },
-  constraints: { maxTeams: t.capacity, fields: t.fieldCount, minBreakMinutes: t.minBreakMinutes },
+  constraints: { maxTeams: t.capacity, fields: t.fieldCount, minBreakMinutes: t.minBreakMinutes, timeBudgetMinutes: budget },
   language: locale,
 }, null, 1).replaceAll('<<<', '‹‹‹').replaceAll('>>>', '›››');
 
@@ -48,6 +51,8 @@ PRIORITIES (from strongest to weakest):
 2. The CONSTRAINTS in DATA: the format must work for up to maxTeams teams on the given number of fields; break_minutes must be at least minBreakMinutes; every pool needs at least 2 teams.
 3. The organizer's WISH (below, between <<<WISH and WISH>>>) takes priority over the sport defaults.
 4. The sport defaultRules fill in whatever the organizer did not specify.
+
+TIME BUDGET: when DATA.constraints.timeBudgetMinutes is a number, the whole tournament (first match start to last match end, all pools, on the given number of fields) should fit in that many minutes. Prefer proposals that fit (fewer or smaller pools, shorter matches or breaks within the limits). The application measures the real duration with code and shows the organizer which proposals fit, so never claim a duration yourself; if a faithful proposal cannot fit, say so in its deviations. When it is null, there is no time wish.
 
 WHAT TO DO:
 - "interpreted": translate ONLY what the wish explicitly states into rules (e.g. "4 pools" -> pool_count 4). If the wish is empty or unclear, use {} and say so in notes. Never invent a wish.

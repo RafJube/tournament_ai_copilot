@@ -40,6 +40,11 @@ export function CreateTournamentForm({ action, disciplines, labels }: Props) {
         <p className="text-xs text-muted-foreground">{labels.startsAtHelp}</p>
       </div>
       <div className="flex flex-col gap-2">
+        <Label htmlFor="endsAt">{labels.endsAt}</Label>
+        <Input id="endsAt" name="endsAt" type="datetime-local" />
+        <p className="text-xs text-muted-foreground">{labels.endsAtHelp}</p>
+      </div>
+      <div className="flex flex-col gap-2">
         <Label htmlFor="venue">{labels.venue}</Label>
         <Input id="venue" name="venue" maxLength={200} autoComplete="off" />
       </div>
@@ -56,6 +61,13 @@ export function CreateTournamentForm({ action, disciplines, labels }: Props) {
       <div className="flex flex-col gap-2">
         <Label htmlFor="breakMinutes">{labels.breakMinutes}</Label>
         <Input id="breakMinutes" name="breakMinutes" type="number" inputMode="numeric" min={0} max={240} step={1} defaultValue={10} required />
+      </div>
+      <div className="flex items-start gap-3">
+        <input id="showOverallRanking" name="showOverallRanking" type="checkbox" className="mt-1 size-4 accent-court" />
+        <div className="flex flex-col gap-1">
+          <Label htmlFor="showOverallRanking">{labels.showOverall}</Label>
+          <p className="text-xs text-muted-foreground">{labels.showOverallHelp}</p>
+        </div>
       </div>
       <div className="flex flex-col gap-2">
         <Label htmlFor="formatDescription">{labels.formatDescription}</Label>

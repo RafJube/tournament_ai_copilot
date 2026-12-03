@@ -1,3 +1,5 @@
+import { loadTournamentExtras } from "@/lib/tournaments/endsAt";
+import { TournamentStatusBadge } from "@/components/tournament/status-badge";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
@@ -51,6 +53,7 @@ async function Content({
     supabase.from("fields").select("id", { count: "exact", head: true }).eq("tournament_id", id),
   ]);
   if (!tournament) notFound();
+  const { endsAt, showOverallRanking } = await loadTournamentExtras(supabase, id);
 
   const s = t.organizer.settings;
   const c = t.organizer.create;
@@ -69,7 +72,7 @@ async function Content({
       <OrganizerNav id={id} current="settings" />
       <header>
         <h1 className="text-xl font-semibold">{s.title}</h1>
-        <p className="text-sm text-muted-foreground">{tournament.name}</p>
+        <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">{tournament.name} <TournamentStatusBadge tournamentId={id} /></p>
       </header>
 
       {query.saved === "1" || query.created === "1" ? (
@@ -112,6 +115,11 @@ async function Content({
             <p className="text-xs text-muted-foreground">{c.startsAtHelp}</p>
           </div>
           <div className="flex flex-col gap-2">
+            <Label htmlFor="endsAt">{c.endsAt}</Label>
+            <Input id="endsAt" name="endsAt" type="datetime-local" defaultValue={endsAt ? toVenueDateTimeInput(endsAt) : ""} />
+            <p className="text-xs text-muted-foreground">{c.endsAtHelp}</p>
+          </div>
+          <div className="flex flex-col gap-2">
             <Label htmlFor="venue">{c.venue}</Label>
             <Input id="venue" name="venue" maxLength={200} autoComplete="off" defaultValue={tournament.venue ?? ""} />
           </div>
@@ -123,6 +131,13 @@ async function Content({
             <div className="flex flex-col gap-2">
               <Label htmlFor="breakMinutes">{c.breakMinutes}</Label>
               <Input id="breakMinutes" name="breakMinutes" type="number" inputMode="numeric" min={0} max={240} step={1} required defaultValue={breakMinutes} />
+            </div>
+          </div>
+          <div className="flex items-start gap-3">
+            <input id="showOverallRanking" name="showOverallRanking" type="checkbox" defaultChecked={showOverallRanking} className="mt-1 size-4 accent-court" />
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="showOverallRanking">{c.showOverall}</Label>
+              <p className="text-xs text-muted-foreground">{c.showOverallHelp}</p>
             </div>
           </div>
           <div className="flex flex-col gap-2">
@@ -163,6 +178,14 @@ async function Content({
                 {formatDate(tournament.starts_at, locale)} {formatTime(tournament.starts_at, locale)}
               </dd>
             </div>
+            {endsAt ? (
+              <div className="flex gap-2">
+                <dt className="text-muted-foreground">{c.endsAt}</dt>
+                <dd>
+                  {formatDate(endsAt, locale)} {formatTime(endsAt, locale)}
+                </dd>
+              </div>
+            ) : null}
             {tournament.venue ? (
               <div className="flex gap-2">
                 <dt className="text-muted-foreground">{c.venue}</dt>

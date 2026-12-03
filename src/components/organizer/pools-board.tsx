@@ -17,7 +17,8 @@ import {
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition, type ReactNode } from "react";
+import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
+import { StatusToast } from "@/components/ui/status-toast";
 import { containerOf, containersFromTeams, layoutVersion, moveTeam, sameLayout, toLayoutItems, UNASSIGNED, type Containers } from "@/domain/poolsLayout";
 import type { LayoutResult } from "@/app/organizer/[id]/pools/actions";
 
@@ -41,12 +42,17 @@ export type PoolsBoardLabels = {
   dropped: string;
   cancelled: string;
   teams: string;
+  teamsOne: string;
+  savedMany: string;
   moveTo: string;
   matchesExist: string;
   locked: string;
 };
 
+type Message = { kind: "ok" | "error"; text: string; done?: boolean } | null;
+
 type Props = {
+  version: string; // changes when the layout changes: the board is rebuilt, the message above it is kept
   tournamentId: string;
   pools: Pool[];
   teams: Team[];
@@ -141,7 +147,7 @@ function PoolColumn({ id, title, ids, names, locked, labels, options, onMove, mu
     >
       <header className="flex items-baseline justify-between gap-2">
         <h3 className={muted ? "text-sm font-medium text-muted-foreground" : "font-medium"}>{title}</h3>
-        <span className="text-xs text-muted-foreground">{fill(labels.teams, { count: ids.length })}</span>
+        <span className="text-xs text-muted-foreground">{fill(ids.length === 1 ? labels.teamsOne : labels.teams, { count: ids.length })}</span>
       </header>
       <SortableContext items={ids} strategy={verticalListSortingStrategy} disabled={locked}>
         <ul className="flex flex-col gap-2">
@@ -172,7 +178,20 @@ function PoolColumn({ id, title, ids, names, locked, labels, options, onMove, mu
   );
 }
 
-export function PoolsBoard({ tournamentId, pools, teams, locked, labels, save }: Props) {
+// how many teams ended up in another pool or at another place
+function changedTeams(before: Record<string, string[]>, after: Record<string, string[]>): number {
+  const place = (layout: Record<string, string[]>) => {
+    const map = new Map<string, string>();
+    for (const [container, ids] of Object.entries(layout)) ids.forEach((id, index) => map.set(id, `${container}:${index}`));
+    return map;
+  };
+  const was = place(before);
+  let count = 0;
+  for (const [id, where] of place(after)) if (was.get(id) !== where) count++;
+  return Math.max(1, count);
+}
+
+function PoolsBoardInner({ tournamentId, pools, teams, locked, labels, save, setMessage, setPending }: Omit<Props, "version"> & { setMessage: (m: Message) => void; setPending: (pending: boolean) => void }) {
   const [containers, setContainers] = useState<Containers>(() =>
     containersFromTeams(pools.map((p) => p.id), teams),
   );
@@ -181,8 +200,8 @@ export function PoolsBoard({ tournamentId, pools, teams, locked, labels, save }:
   const busy = useRef(false); // one save at a time: a second move waits until the first one is settled
   const router = useRouter();
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [pending, startTransition] = useTransition();
+  useEffect(() => setPending(pending), [pending, setPending]);
 
   const names = new Map(teams.map((team) => [team.id, team.name]));
   const titles = new Map<string, string>([[UNASSIGNED, labels.unassigned], ...pools.map((p): [string, string] => [p.id, p.name])]);
@@ -251,7 +270,8 @@ export function PoolsBoard({ tournamentId, pools, teams, locked, labels, save }:
       busy.current = false;
       if (result.ok) {
         setSavedVersion(layoutVersion(next));
-        setMessage({ kind: "ok", text: labels.saved });
+        const n = changedTeams(previous, next);
+        setMessage({ kind: "ok", text: (n === 1 ? labels.saved : labels.savedMany).replace("{n}", String(n)), done: true });
       } else if (result.error === "stale") {
         // the screen was out of date: nothing was written; reload the real layout instead of overwriting it
         setContainers(previous);
@@ -276,10 +296,6 @@ export function PoolsBoard({ tournamentId, pools, teams, locked, labels, save }:
     <div className="flex flex-col gap-3">
       <p className="text-sm text-muted-foreground">{locked ? labels.locked : labels.hint}</p>
       {!locked ? <p className="sr-only">{labels.keyboardHelp}</p> : null}
-      {/* result of the last move, ABOVE the board so that it is seen */}
-      <p role="status" aria-live="polite" className={`min-h-5 text-sm ${message?.kind === "error" ? "font-medium text-destructive" : "text-muted-foreground"}`}>
-        {pending && !message ? labels.saving : (message?.text ?? "")}
-      </p>
       <DndContext
         id={`pools-board-${tournamentId}`}
         sensors={sensors}
@@ -309,5 +325,25 @@ export function PoolsBoard({ tournamentId, pools, teams, locked, labels, save }:
         </DragOverlay>
       </DndContext>
     </div>
+  );
+}
+
+export function PoolsBoard(props: Props) {
+  const { version, ...rest } = props;
+  const [message, setMessage] = useState<Message>(null);
+  const [pending, setPending] = useState(false);
+  const successShown = message?.kind === "ok" && message.done === true;
+  // the success pill disappears by itself after 5 seconds; it lives here so the board rebuilt by the refresh keeps it
+  useEffect(() => {
+    if (!successShown) return;
+    const timer = setTimeout(() => setMessage(null), 5000);
+    return () => clearTimeout(timer);
+  }, [successShown]);
+
+  return (
+    <>
+      <StatusToast message={message} success={successShown} pendingText={pending ? props.labels.saving : null} />
+      <PoolsBoardInner key={version} {...rest} setMessage={setMessage} setPending={setPending} />
+    </>
   );
 }

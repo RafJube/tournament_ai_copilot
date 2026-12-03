@@ -122,6 +122,29 @@ describe("tournamentErrorKey", () => {
   });
 });
 
+describe("desired end time", () => {
+  it("is optional: absent or empty means no wish", () => {
+    expect(createTournamentSchema.parse({ ...valid }).endsAt).toBeUndefined();
+    expect(createTournamentSchema.parse({ ...valid, endsAt: "" }).endsAt).toBeUndefined();
+  });
+  it("is read in venue time, like the start", () => {
+    const r = createTournamentSchema.parse({ ...valid, endsAt: "2027-06-12T17:00" });
+    expect(r.endsAt?.toISOString()).toBe("2027-06-12T15:00:00.000Z");
+  });
+  it("must be after the start and well formed", () => {
+    expect(createTournamentSchema.safeParse({ ...valid, endsAt: "2027-06-12T08:00" }).success).toBe(false);
+    expect(createTournamentSchema.safeParse({ ...valid, endsAt: "2027-06-12T09:00" }).success).toBe(false);
+    expect(createTournamentSchema.safeParse({ ...valid, endsAt: "demain" }).success).toBe(false);
+  });
+  it("applies to the edit form too", () => {
+    const tournamentId = "00000000-0000-0000-0000-00000000b001";
+    const { fieldCount: _f, ...rest } = valid;
+    void _f;
+    expect(updateTournamentSchema.safeParse({ ...rest, tournamentId, endsAt: "2027-06-12T17:00" }).success).toBe(true);
+    expect(updateTournamentSchema.safeParse({ ...rest, tournamentId, endsAt: "2027-06-12T08:00" }).success).toBe(false);
+  });
+});
+
 describe("updateTournamentSchema", () => {
   const tournamentId = "00000000-0000-0000-0000-00000000b001";
   const { fieldCount: _unused, ...withoutFields } = valid;

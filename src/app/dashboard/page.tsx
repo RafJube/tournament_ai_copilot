@@ -4,6 +4,7 @@ import { logout } from "@/app/auth/actions";
 import { Button } from "@/components/ui/button";
 import { requireUser } from "@/lib/auth/guards";
 import { getI18n } from "@/lib/i18n/server";
+import { StatusBadge } from "@/components/tournament/status-badge";
 import { groupTournamentRoles } from "@/lib/organizer/roles";
 import { createClient } from "@/lib/supabase/server";
 
@@ -25,13 +26,13 @@ async function DashboardContent({ searchParams }: { searchParams: PageProps<"/da
   // RLS: a user only sees their own profile, memberships and teams (organizers/admins see more where allowed)
   const [{ data: profile }, { data: memberships }, { data: myTeams }] = await Promise.all([
     supabase.from("profiles").select("display_name, is_platform_admin").eq("id", user.id).maybeSingle(),
-    supabase.from("tournament_members").select("role, tournament_id, tournaments(id, name, slug)").eq("user_id", user.id),
-    supabase.from("teams").select("id, name, status, tournaments(name, slug)").eq("manager_id", user.id).order("created_at", { ascending: false }),
+    supabase.from("tournament_members").select("role, tournament_id, tournaments(id, name, slug, status)").eq("user_id", user.id),
+    supabase.from("teams").select("id, name, status, tournaments(name, slug, status)").eq("manager_id", user.id).order("created_at", { ascending: false }),
   ]);
 
   // platform admins see every tournament (RLS) and can manage all of them
   const { data: allTournaments } = profile?.is_platform_admin
-    ? await supabase.from("tournaments").select("id, name, slug").order("starts_at")
+    ? await supabase.from("tournaments").select("id, name, slug, status").order("starts_at")
     : { data: null };
 
   const one = <T,>(v: T | T[] | null | undefined): T | undefined => (Array.isArray(v) ? v[0] : (v ?? undefined));
@@ -114,6 +115,7 @@ async function DashboardContent({ searchParams }: { searchParams: PageProps<"/da
                   <Link href={`/t/${item.slug}`} className="font-medium underline-offset-4 hover:underline">
                     {item.name}
                   </Link>
+                  <StatusBadge status={item.status} />
                   {item.roles.map((role) => (
                     <span key={role} className="rounded-full border px-2 py-0.5 text-xs">
                       {t.dashboard.roles[role]}

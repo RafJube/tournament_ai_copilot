@@ -14,8 +14,11 @@ export const rulesSchema = z.object({
       draw: z.number().default(1),
       loss: z.number().default(0),
       tiebreakers: z.array(z.string()).default([]),
+      head_to_head: z.enum(["mini_table", "points"]).default("mini_table"),
+      // order of the criteria of the OVERALL ranking of the whole tournament (see sportDefinition.ts)
+      overall_ranking: z.array(z.string()).default(["points", "difference"]),
     })
-    .default({ win: 3, draw: 1, loss: 0, tiebreakers: [] }),
+    .default({ win: 3, draw: 1, loss: 0, tiebreakers: [], head_to_head: "mini_table", overall_ranking: ["points", "difference"] }),
 });
 
 export type Rules = z.infer<typeof rulesSchema>;

@@ -14,7 +14,7 @@ import { ruleLimitsSchema, checkWithinLimits, type RuleLimits } from "@/domain/s
 // ---- request sent to n8n -------------------------------------------------------------------------------------
 
 export type RequestSource = {
-  tournament: { name: string; capacity: number; rules: unknown; formatDescription: string | null };
+  tournament: { name: string; capacity: number; rules: unknown; formatDescription: string | null; startsAt?: string | null; endsAt?: string | null };
   sport: { slug: string; name: string; defaultRules: unknown; ruleLimits: unknown };
   fieldCount: number;
   locale: "fr" | "en";
@@ -32,6 +32,13 @@ export function parseLimits(value: unknown): RuleLimits {
   return parsed.success ? parsed.data : {};
 }
 
+// Minutes between the start and the desired end; null when there is no wish or the wish is not after the start.
+export function timeBudget(startsAt?: string | null, endsAt?: string | null): number | null {
+  if (!startsAt || !endsAt) return null;
+  const minutes = Math.round((new Date(endsAt).getTime() - new Date(startsAt).getTime()) / 60_000);
+  return Number.isFinite(minutes) && minutes > 0 ? minutes : null;
+}
+
 export function buildProposalRequest(source: RequestSource): ProposalRequest {
   return {
     tournament: {
@@ -39,6 +46,7 @@ export function buildProposalRequest(source: RequestSource): ProposalRequest {
       capacity: source.tournament.capacity,
       fieldCount: source.fieldCount,
       minBreakMinutes: breakFrom(source.tournament.rules),
+      timeBudgetMinutes: timeBudget(source.tournament.startsAt, source.tournament.endsAt),
     },
     sport: {
       slug: source.sport.slug,
@@ -56,6 +64,7 @@ export function constraintsFrom(request: ProposalRequest): ProposalConstraints {
     capacity: request.tournament.capacity,
     fieldCount: request.tournament.fieldCount,
     minBreakMinutes: request.tournament.minBreakMinutes,
+    timeBudgetMinutes: request.tournament.timeBudgetMinutes ?? null,
   };
 }
 
@@ -132,6 +141,8 @@ const feasibilitySchema = z.object({
   poolSizes: z.array(z.number()),
   matchCount: z.number(),
   totalMinutes: z.number(),
+  budgetMinutes: z.number().nullable().default(null),
+  overrunMinutes: z.number().default(0),
 });
 
 export const storedResultSchema = z.object({
@@ -162,7 +173,8 @@ export function buildStoredResult(ai: AiResponse, request: ProposalRequest, opti
     interpreted: ai.interpreted,
     // what the organizer asked for outside the sport limits is flagged (the proposals were brought back inside)
     interpreted_violations: checkWithinLimits(ai.interpreted.rules, request.sport.ruleLimits),
-    accepted: list.accepted.map(({ proposal, result }) => ({
+    // the proposals that fit in the desired time come first (the order of the model is kept inside each group)
+    accepted: [...list.accepted].sort((a, b) => Number(a.result.feasibility.overrunMinutes > 0) - Number(b.result.feasibility.overrunMinutes > 0)).map(({ proposal, result }) => ({
       title: proposal.title,
       summary: proposal.summary,
       wish_fit: proposal.wish_fit,

@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { detectConflicts, findConflictsForCandidate, inferScheduleTiming, isStartedMatch, rescheduleInOrder, resolveRules } from "@/domain";
+import { detectConflicts, findConflictsForCandidate, inferScheduleTiming, isStartedMatch, relocateOffFields, rescheduleInOrder, resolveRules } from "@/domain";
 import { requireTournamentRole } from "@/lib/auth/guards";
 import { loadPlanning, toDomainMatch } from "@/lib/organizer/load";
 import { rebuildSchedule } from "@/lib/organizer/planning";
@@ -121,7 +121,7 @@ export async function setMatchCancelledAction(formData: FormData) {
 
 // `detail` names the technical reason of a refusal (a code, never data): it lets a failure be understood and reported.
 export type ReorderResult =
-  | { ok: true }
+  | { ok: true; updated: number } // updated = how many matches changed time or field
   | { ok: false; error: "notMovable" | "invalid" | "stale" | "conflict" | "noRoom" | "noField" | "missingMigration" | "generic"; detail?: string };
 
 const reorderSchema = z.object({ tournamentId: z.guid(), order: z.array(z.guid()).min(1).max(2000) });
@@ -172,7 +172,7 @@ export async function reorderSchedule(input: unknown): Promise<ReorderResult> {
       return moved.has(m.id) && old && (old.fieldId !== m.fieldId || old.startsAt.getTime() !== m.startsAt.getTime() || old.endsAt.getTime() !== m.endsAt.getTime());
     })
     .map((m) => ({ match_id: m.id, field_id: m.fieldId, starts_at: m.startsAt.toISOString(), ends_at: m.endsAt.toISOString() }));
-  if (items.length === 0) return { ok: true };
+  if (items.length === 0) return { ok: true, updated: 0 };
 
   const { error } = await supabase.rpc("apply_schedule", { p_tournament_id: tournamentId, p_items: items });
   if (error) {
@@ -183,5 +183,47 @@ export async function reorderSchedule(input: unknown): Promise<ReorderResult> {
     return { ok: false, error: "generic" };
   }
   revalidatePath(`/organizer/${tournamentId}`, "layout");
-  return { ok: true };
+  return { ok: true, updated: items.length };
+}
+
+// A field is unavailable: the matches still to play that sit on it move to available fields (same time when a field is
+// free, otherwise the next free slot). Matches in progress or finished are never touched. Checked by the engine, then
+// written in ONE transaction by apply_schedule (which re-checks fields and teams and refuses non-scheduled matches).
+export async function relocateFieldMatchesAction(formData: FormData) {
+  const parsed = idSchema.safeParse({ tournamentId: formData.get("tournamentId") });
+  if (!parsed.success) redirect("/dashboard");
+  const { tournamentId } = parsed.data;
+  await requireTournamentRole(tournamentId, "organizer");
+
+  const { supabase, tournament, fields, matches } = await loadPlanning(tournamentId);
+  if (!tournament) return fail(tournamentId, "invalid");
+  let rules;
+  try {
+    rules = resolveRules(tournament.disciplineRules, tournament.rules);
+  } catch {
+    return fail(tournamentId, "rulesInvalid");
+  }
+  const current = matches.map(toDomainMatch);
+  const stride = inferScheduleTiming(current)?.slotMinutes ?? rules.match_duration_minutes + rules.break_minutes;
+  const fieldIds = fields.filter((f) => f.is_available).map((f) => f.id);
+
+  const result = relocateOffFields(current, { fieldIds, strideMinutes: stride });
+  if (!result.ok) return fail(tournamentId, result.reason === "no_field" ? "relocateNoField" : result.reason === "no_room" ? "relocateNoRoom" : "generic");
+  if (result.movedIds.length === 0) done(tournamentId);
+
+  const unavailable = fields.filter((f) => !f.is_available).map((f) => f.id);
+  const moved = new Set(result.movedIds);
+  const problems = detectConflicts(result.matches, { unavailableFieldIds: unavailable }).filter((c) =>
+    "matchIds" in c ? c.matchIds.some((id) => moved.has(id)) : moved.has(c.matchId),
+  );
+  if (problems.length > 0) return fail(tournamentId, "conflict");
+
+  const items = result.matches
+    .filter((m) => moved.has(m.id))
+    .map((m) => ({ match_id: m.id, field_id: m.fieldId, starts_at: m.startsAt.toISOString(), ends_at: m.endsAt.toISOString() }));
+  const { error } = await supabase.rpc("apply_schedule", { p_tournament_id: tournamentId, p_items: items });
+  if (error) return fail(tournamentId, error.code === "23P01" || error.message.includes("team_overlap") ? "conflict" : "generic");
+
+  revalidatePath(`/organizer/${tournamentId}`, "layout");
+  redirect(`${base(tournamentId)}?relocated=${items.length}`);
 }

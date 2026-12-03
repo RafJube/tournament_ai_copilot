@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { detectConflicts } from "./conflicts";
 import { generateSchedule } from "./schedule";
-import { rescheduleInOrder } from "./reschedule";
+import { relocateOffFields, rescheduleInOrder } from "./reschedule";
 import type { Match } from "./types";
 
 const at = (h: number, m = 0) => new Date(Date.UTC(2027, 5, 12, h, m));
@@ -123,5 +123,77 @@ describe("rescheduleInOrder", () => {
   it("does nothing for an empty order", () => {
     const r = rescheduleInOrder(base(), [], opts);
     expect(r.ok && r.matches).toEqual(base());
+  });
+});
+
+describe("relocateOffFields (a field becomes unavailable)", () => {
+  const only1 = { fieldIds: ["f1"], strideMinutes: 40 };
+
+  it("does nothing when no scheduled match is on an unavailable field", () => {
+    const r = relocateOffFields(base(), opts);
+    expect(r).toMatchObject({ ok: true, movedIds: [] });
+  });
+
+  it("never touches a match in progress or finished, even on the unavailable field", () => {
+    const list = base();
+    list[1] = { ...list[1], status: "done" };        // cd, f2, finished
+    list[3] = { ...list[3], status: "in_progress" }; // bd, f2, live
+    const r = relocateOffFields(list, only1);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    for (const id of ["cd", "bd"]) {
+      const before = list.find((m) => m.id === id)!;
+      expect(r.matches.find((m) => m.id === id)).toEqual(before);
+    }
+    expect(r.movedIds).toEqual(["bc"]); // the only scheduled match on f2
+  });
+
+  it("moves a match to the other field at the same time when it is free", () => {
+    // f2 unavailable; f1 is busy at 9:00, 9:40, 10:20 -> the matches of f2 must go later, on f1
+    const r = relocateOffFields(base(), only1);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.movedIds).toEqual(["cd", "bd", "bc"]);
+    expect(r.matches.every((m) => m.fieldId === "f1")).toBe(true);
+    expect(detectConflicts(r.matches, { unavailableFieldIds: ["f2"] })).toEqual([]);
+    // never earlier than the original time
+    for (const id of r.movedIds) expect(r.matches.find((m) => m.id === id)!.startsAt.getTime()).toBeGreaterThanOrEqual(base().find((m) => m.id === id)!.startsAt.getTime());
+  });
+
+  it("keeps the time when a third field is free", () => {
+    const r = relocateOffFields(base(), { fieldIds: ["f1", "f3"], strideMinutes: 40 });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const cd = r.matches.find((m) => m.id === "cd")!;
+    expect(cd.fieldId).toBe("f3");
+    expect(cd.startsAt).toEqual(at(9));
+  });
+
+  it("a live match keeps blocking its slot: the moved match goes after it", () => {
+    const list = [
+      match("x", "a", "b", "f1", at(9), 30, "in_progress"),
+      match("y", "c", "d", "f2", at(9)),
+    ];
+    const r = relocateOffFields(list, only1);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const y = r.matches.find((m) => m.id === "y")!;
+    expect(y.fieldId).toBe("f1");
+    expect(y.startsAt).toEqual(at(9, 40));
+  });
+
+  it("refuses when no field is available at all", () => {
+    expect(relocateOffFields(base(), { fieldIds: [], strideMinutes: 40 })).toEqual({ ok: false, reason: "no_field" });
+  });
+});
+
+describe("detectConflicts: unavailable field", () => {
+  it("flags a scheduled match but not one in progress or finished", () => {
+    const list = [
+      match("a1", "a", "b", "f9", at(9), 30, "scheduled"),
+      match("a2", "c", "d", "f9", at(10), 30, "in_progress"),
+      match("a3", "e", "f", "f9", at(11), 30, "done"),
+    ];
+    expect(detectConflicts(list, { unavailableFieldIds: ["f9"] })).toEqual([{ type: "field_unavailable", matchId: "a1", fieldId: "f9" }]);
   });
 });

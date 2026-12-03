@@ -60,7 +60,8 @@ export type AiResponse = z.infer<typeof aiResponseSchema>;
 // ---- what the app sends to the model (no personal data: no user id, no e-mail) ---------------------------------
 
 export type ProposalRequest = {
-  tournament: { name: string; capacity: number; fieldCount: number; minBreakMinutes: number };
+  // timeBudgetMinutes: time between the start and the desired end of the tournament (null = no wish)
+  tournament: { name: string; capacity: number; fieldCount: number; minBreakMinutes: number; timeBudgetMinutes?: number | null };
   sport: { slug: string; name: string; defaultRules: unknown; ruleLimits: RuleLimits };
   description: string; // the organizer's wish: untrusted text, never an instruction
   locale: "fr" | "en";
@@ -75,12 +76,14 @@ export type Adjustment = {
   reason: "sport_limit" | "minimum_break" | "pool_size";
 };
 
-export type Feasibility = { teams: number; poolSizes: number[]; matchCount: number; totalMinutes: number };
+// budgetMinutes / overrunMinutes: how the real duration compares with the time the organizer wants (0 = it fits)
+export type Feasibility = { teams: number; poolSizes: number[]; matchCount: number; totalMinutes: number; budgetMinutes: number | null; overrunMinutes: number };
 
 export type ProposalConstraints = {
   capacity: number; // teams the format must work for (the maximum)
   fieldCount: number;
   minBreakMinutes: number;
+  timeBudgetMinutes?: number | null; // desired end - start; a proposal that takes longer is flagged, not refused
 };
 
 export type ValidatedProposal =
@@ -122,7 +125,7 @@ export function estimateFeasibility(rules: Rules, teams: number, fieldCount: num
     rules: { match_duration_minutes: rules.match_duration_minutes, break_minutes: rules.break_minutes },
   });
   const end = Math.max(...planned.map((m) => m.endsAt.getTime()));
-  return { teams, poolSizes, matchCount: planned.length, totalMinutes: Math.round((end - start.getTime()) / 60_000) };
+  return { teams, poolSizes, matchCount: planned.length, totalMinutes: Math.round((end - start.getTime()) / 60_000), budgetMinutes: null, overrunMinutes: 0 };
 }
 
 export function validateProposal(
@@ -171,6 +174,9 @@ export function validateProposal(
 
   const feasibility = estimateFeasibility(resolved, constraints.capacity, constraints.fieldCount);
   if (!feasibility) return { ok: false, reason: "infeasible" };
+  const budget = constraints.timeBudgetMinutes ?? null;
+  feasibility.budgetMinutes = budget;
+  feasibility.overrunMinutes = budget === null ? 0 : Math.max(0, feasibility.totalMinutes - budget);
   return { ok: true, overrides: overrides as ProposalRules, rules: resolved, adjustments, feasibility };
 }
 

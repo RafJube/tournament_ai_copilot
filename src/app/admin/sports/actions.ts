@@ -13,6 +13,14 @@ import {
   type SportErrorKey,
 } from "@/lib/sports/schemas";
 
+function sportRulesErrorKey(issue: "defaults_invalid" | "limits_invalid" | "defaults_out_of_limits" | "tiebreakers_unsupported" | "overall_invalid"): SportErrorKey {
+  if (issue === "defaults_invalid") return "defaultsInvalid";
+  if (issue === "limits_invalid") return "limitsInvalid";
+  if (issue === "tiebreakers_unsupported") return "tiebreakersUnsupported";
+  if (issue === "overall_invalid") return "overallInvalid";
+  return "outOfLimits";
+}
+
 const BASE = "/admin/sports";
 const field = (formData: FormData, key: string) => formData.get(key) ?? undefined;
 const fail = (key: SportErrorKey, sportId?: string): never =>
@@ -31,7 +39,7 @@ export async function createSport(formData: FormData) {
   const input = parsed.data!;
 
   const check = validateSportRules(input.defaultRules, input.ruleLimits);
-  if (!check.ok) fail(check.issue === "defaults_invalid" ? "defaultsInvalid" : check.issue === "limits_invalid" ? "limitsInvalid" : "outOfLimits");
+  if (!check.ok) fail(sportRulesErrorKey(check.issue));
 
   const supabase = await createClient();
   const { error } = await supabase
@@ -55,7 +63,7 @@ export async function updateSport(formData: FormData) {
   const input = parsed.data!;
 
   const check = validateSportRules(input.defaultRules, input.ruleLimits);
-  if (!check.ok) fail(check.issue === "defaults_invalid" ? "defaultsInvalid" : check.issue === "limits_invalid" ? "limitsInvalid" : "outOfLimits", input.id);
+  if (!check.ok) fail(sportRulesErrorKey(check.issue), input.id);
 
   const supabase = await createClient();
   const { data, error } = await supabase

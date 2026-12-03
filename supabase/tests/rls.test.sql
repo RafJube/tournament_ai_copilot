@@ -902,3 +902,159 @@ begin
   if n <> 1 then raise exception 'FAIL T12q: tournament with finished matches could not be deleted'; end if;
   reset role;
 end $$;
+
+-- T13 set scores: coherent with the sets won --------------------------------------------------------------
+do $$
+declare
+  mid uuid;
+  n integer;
+begin
+  select id into mid from public.matches order by created_at, id limit 1;
+  if mid is null then raise exception 'FAIL T13: no match to test'; end if;
+  perform set_config('request.jwt.claim.sub', '', true);
+
+  update public.matches set score_a = 2, score_b = 1, set_scores = '[[25,20],[18,25],[15,12]]' where id = mid;
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL T13a: coherent set scores refused'; end if;
+
+  begin update public.matches set set_scores = '[[25,20],[18,25]]' where id = mid;   -- 1-1 does not match 2-1
+    raise exception 'FAIL T13b: sets not matching the score accepted'; exception when check_violation then null; end;
+  begin update public.matches set set_scores = '[[25,20],[18,25],[15,15]]' where id = mid;   -- a tied set
+    raise exception 'FAIL T13c: tied set accepted'; exception when check_violation then null; end;
+  begin update public.matches set set_scores = '[[25,-1],[18,25],[15,12]]' where id = mid;
+    raise exception 'FAIL T13d: negative points accepted'; exception when check_violation then null; end;
+  begin update public.matches set set_scores = '[[25,20,1],[18,25],[15,12]]' where id = mid;
+    raise exception 'FAIL T13e: malformed set accepted'; exception when check_violation then null; end;
+  begin update public.matches set set_scores = '{"a":1}' where id = mid;
+    raise exception 'FAIL T13f: non-array accepted'; exception when check_violation then null; end;
+  begin update public.matches set set_scores = '[["x",1],[18,25],[15,12]]' where id = mid;
+    raise exception 'FAIL T13g: non-numeric points accepted'; exception when check_violation then null; end;
+  begin update public.matches set score_a = 0 where id = mid;   -- score changed without the sets
+    raise exception 'FAIL T13h: score no longer matching the sets accepted'; exception when check_violation then null; end;
+  begin update public.matches set score_a = null, score_b = null where id = mid;
+    raise exception 'FAIL T13i: sets without a score accepted'; exception when check_violation then null; end;
+
+  update public.matches set set_scores = null, score_a = null, score_b = null where id = mid;   -- back to "not recorded"
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL T13j: clearing the set scores refused'; end if;
+end $$;
+
+-- T14 desired end time: optional, must come after the start ---------------------------------------------------
+do $$
+declare
+  tid uuid;
+  n integer;
+begin
+  select id into tid from public.tournaments order by created_at, id limit 1;
+  perform set_config('request.jwt.claim.sub', '', true);
+
+  update public.tournaments set ends_at = starts_at + interval '8 hours' where id = tid;
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL T14a: a desired end after the start was refused'; end if;
+
+  begin update public.tournaments set ends_at = starts_at where id = tid;
+    raise exception 'FAIL T14b: an end equal to the start was accepted'; exception when check_violation then null; end;
+  begin update public.tournaments set ends_at = starts_at - interval '1 hour' where id = tid;
+    raise exception 'FAIL T14c: an end before the start was accepted'; exception when check_violation then null; end;
+  begin update public.tournaments set starts_at = ends_at + interval '1 hour' where id = tid;
+    raise exception 'FAIL T14d: moving the start after the desired end was accepted'; exception when check_violation then null; end;
+
+  update public.tournaments set ends_at = null where id = tid;
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL T14e: clearing the desired end was refused'; end if;
+end $$;
+
+-- T15 started tournament: statuses frozen, forfeit of a team ------------------------------------------------
+do $$
+declare
+  v_t uuid := gen_random_uuid(); f1 uuid := gen_random_uuid(); f2 uuid := gen_random_uuid();
+  s1 uuid := gen_random_uuid(); s2 uuid := gen_random_uuid(); s3 uuid := gen_random_uuid(); s4 uuid := gen_random_uuid();
+  m_done uuid := gen_random_uuid(); m_live uuid := gen_random_uuid(); m_next uuid := gen_random_uuid(); m_other uuid := gen_random_uuid();
+  n int; r record;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a004', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at) values (v_t, 'forfeit-test', 'Forfeit', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02');
+  insert into public.fields (id, tournament_id, name) values (f1, v_t, 'F1'), (f2, v_t, 'F2');
+  insert into public.teams (id, tournament_id, name, contact_email, status) values
+    (s1, v_t, 'A', 'a@demo.test', 'pending'), (s2, v_t, 'B', 'b@demo.test', 'pending'), (s3, v_t, 'C', 'c@demo.test', 'pending'), (s4, v_t, 'D', 'd@demo.test', 'pending');
+  update public.teams set status = 'accepted' where tournament_id = v_t;   -- draft: review still possible
+  insert into public.matches (id, tournament_id, field_id, team_a, team_b, starts_at, ends_at, status, score_a, score_b) values
+    (m_done, v_t, f1, s1, s2, '2027-12-05 09:00+02', '2027-12-05 10:00+02', 'done', 2, 0),
+    (m_live, v_t, f1, s3, s1, '2027-12-05 10:00+02', '2027-12-05 11:00+02', 'in_progress', 1, 0),
+    (m_next, v_t, f1, s1, s4, '2027-12-05 11:00+02', '2027-12-05 12:00+02', 'scheduled', null, null),
+    (m_other, v_t, f2, s2, s3, '2027-12-05 11:00+02', '2027-12-05 12:00+02', 'scheduled', null, null);
+
+  -- not running yet: no forfeit
+  begin perform public.forfeit_team(s1, 2);
+    raise exception 'FAIL T15a: forfeit before the tournament runs'; exception when check_violation then null; end;
+
+  update public.tournaments set status = 'running' where id = v_t;
+
+  -- running: no more review decision, for the organizer...
+  begin update public.teams set status = 'rejected' where id = s4;
+    raise exception 'FAIL T15b: team rejected in a running tournament'; exception when check_violation then null; end;
+  begin update public.teams set status = 'waitlisted' where id = s4;
+    raise exception 'FAIL T15c: team waitlisted in a running tournament'; exception when check_violation then null; end;
+  -- ... and for the platform admin
+  reset role;
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  begin update public.teams set status = 'rejected' where id = s4;
+    raise exception 'FAIL T15d: admin rejected a team in a running tournament'; exception when check_violation then null; end;
+  reset role;
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a004', true);
+  set local role authenticated;
+
+  -- forfeit: the team stays accepted, its unplayed matches (live and scheduled) are lost, the played one is untouched
+  select public.forfeit_team(s1, 2) into n;
+  if n <> 2 then raise exception 'FAIL T15e: expected 2 matches lost, got %', n; end if;
+  if (select status from public.teams where id = s1) <> 'accepted' or (select forfeited_at from public.teams where id = s1) is null then
+    raise exception 'FAIL T15f: forfeiting team should stay accepted and be marked';
+  end if;
+  select * into r from public.matches where id = m_live;
+  if r.status <> 'done' or r.score_a <> 2 or r.score_b <> 0 or r.forfeit_team_id <> s1 then raise exception 'FAIL T15g: live match not recorded as lost (team B side)'; end if;
+  select * into r from public.matches where id = m_next;
+  if r.status <> 'done' or r.score_a <> 0 or r.score_b <> 2 or r.forfeit_team_id <> s1 then raise exception 'FAIL T15h: scheduled match not recorded as lost (team A side)'; end if;
+  select * into r from public.matches where id = m_done;
+  if r.score_a <> 2 or r.score_b <> 0 or r.forfeit_team_id is not null then raise exception 'FAIL T15i: a finished match was changed'; end if;
+  if (select status from public.matches where id = m_other) <> 'scheduled' then raise exception 'FAIL T15j: a match of other teams was touched'; end if;
+
+  -- no second forfeit, no undo, a forfeited result is settled
+  begin perform public.forfeit_team(s1, 2);
+    raise exception 'FAIL T15k: second forfeit accepted'; exception when invalid_parameter_value then null; end;
+  begin update public.teams set forfeited_at = null where id = s1;
+    raise exception 'FAIL T15l: forfeit undone'; exception when check_violation then null; end;
+  begin update public.matches set score_a = 5 where id = m_next;
+    raise exception 'FAIL T15m: forfeited result changed'; exception when check_violation then null; end;
+  begin perform public.forfeit_team(s4, 0);
+    raise exception 'FAIL T15n: forfeit with an invalid score'; exception when invalid_parameter_value then null; end;
+
+  -- a finished tournament: no forfeit any more
+  update public.tournaments set status = 'done' where id = v_t;
+  begin perform public.forfeit_team(s2, 2);
+    raise exception 'FAIL T15o: forfeit in a finished tournament'; exception when check_violation then null; end;
+
+  -- someone who is not an organizer cannot forfeit a team
+  reset role;
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a005', true);
+  set local role authenticated;
+  begin perform public.forfeit_team(s3, 2);
+    raise exception 'FAIL T15p: forfeit by a non-organizer'; exception when insufficient_privilege or invalid_parameter_value then null; end;
+  reset role;
+end $$;
+
+-- T16 overall ranking option: off by default, the organizer can switch it ----------------------------------
+do $$
+declare tid uuid; n integer;
+begin
+  select id into tid from public.tournaments order by created_at, id limit 1;
+  if (select show_overall_ranking from public.tournaments where id = tid) is not false then
+    raise exception 'FAIL T16a: overall ranking should be off by default';
+  end if;
+  perform set_config('request.jwt.claim.sub', '', true);
+  update public.tournaments set show_overall_ranking = true where id = tid;
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL T16b: option could not be switched on'; end if;
+  update public.tournaments set show_overall_ranking = false where id = tid;
+end $$;

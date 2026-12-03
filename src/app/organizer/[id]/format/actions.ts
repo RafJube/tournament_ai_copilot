@@ -20,7 +20,8 @@ import {
 import { getI18n } from "@/lib/i18n/server";
 import { checkApplyFormat, rebuildPools, rebuildSchedule } from "@/lib/organizer/planning";
 import { createClient } from "@/lib/supabase/server";
-import { canEditTournament } from "@/lib/tournaments/schemas";
+import { loadEndsAt } from "@/lib/tournaments/endsAt";
+import { canEditTournament, isFormatLocked } from "@/lib/tournaments/schemas";
 
 type Supabase = Awaited<ReturnType<typeof createClient>>;
 
@@ -28,7 +29,7 @@ type Supabase = Awaited<ReturnType<typeof createClient>>;
 async function loadContext(supabase: Supabase, tournamentId: string) {
   const { data: tournament } = await supabase
     .from("tournaments")
-    .select("name, status, capacity, rules, format_description, discipline_id")
+    .select("name, status, capacity, rules, format_description, discipline_id, starts_at")
     .eq("id", tournamentId)
     .maybeSingle();
   if (!tournament) return null;
@@ -38,7 +39,7 @@ async function loadContext(supabase: Supabase, tournamentId: string) {
     supabase.rpc("is_platform_admin"),
   ]);
   if (!sport) return null;
-  return { tournament, sport, fieldCount: count ?? 0, isAdmin: isAdmin === true };
+  return { tournament, sport, fieldCount: count ?? 0, isAdmin: isAdmin === true, endsAt: await loadEndsAt(supabase, tournamentId) };
 }
 
 // Step 1 of the AI process: ask n8n for 3 proposals, validate them with code, store the validated result.
@@ -55,12 +56,12 @@ export async function generateProposals(formData: FormData) {
   const context = await loadContext(supabase, tournamentId);
   if (!context) redirect("/dashboard");
   const { tournament, sport, fieldCount, isAdmin } = context;
-  if (!canEditTournament(tournament.status, isAdmin)) fail("notDraft");
+  if (isFormatLocked(tournament.status) || !canEditTournament(tournament.status, isAdmin)) fail("notDraft");
   if (!tournament.capacity) fail("noCapacity");
   if (fieldCount < 1) fail("noFields");
 
   const request = buildProposalRequest({
-    tournament: { name: tournament.name, capacity: tournament.capacity as number, rules: tournament.rules, formatDescription: tournament.format_description },
+    tournament: { name: tournament.name, capacity: tournament.capacity as number, rules: tournament.rules, formatDescription: tournament.format_description, startsAt: tournament.starts_at, endsAt: context.endsAt },
     sport: { slug: sport.slug, name: sport.name, defaultRules: sport.default_rules, ruleLimits: sport.rule_limits },
     fieldCount,
     locale,
@@ -111,7 +112,7 @@ export async function chooseProposal(formData: FormData) {
   const context = await loadContext(supabase, tournamentId);
   if (!context) redirect("/dashboard");
   const { tournament, sport, fieldCount, isAdmin } = context;
-  if (!canEditTournament(tournament.status, isAdmin)) fail("notDraft");
+  if (isFormatLocked(tournament.status) || !canEditTournament(tournament.status, isAdmin)) fail("notDraft");
   if (!tournament.capacity) fail("noCapacity");
 
   const { data: row } = await supabase
@@ -126,7 +127,7 @@ export async function chooseProposal(formData: FormData) {
 
   const { locale } = await getI18n();
   const request = buildProposalRequest({
-    tournament: { name: tournament.name, capacity: tournament.capacity as number, rules: tournament.rules, formatDescription: tournament.format_description },
+    tournament: { name: tournament.name, capacity: tournament.capacity as number, rules: tournament.rules, formatDescription: tournament.format_description, startsAt: tournament.starts_at, endsAt: context.endsAt },
     sport: { slug: sport.slug, name: sport.name, defaultRules: sport.default_rules, ruleLimits: sport.rule_limits },
     fieldCount,
     locale,
@@ -164,7 +165,7 @@ export async function applyFormat(formData: FormData) {
   const supabase = await createClient();
   const context = await loadContext(supabase, tournamentId);
   if (!context) redirect("/dashboard");
-  if (!canEditTournament(context.tournament.status, context.isAdmin)) fail("notDraft");
+  if (isFormatLocked(context.tournament.status) || !canEditTournament(context.tournament.status, context.isAdmin)) fail("notDraft");
 
   const check = await checkApplyFormat(tournamentId);
   if (!check.ok) return fail(check.failure === "matchesExist" || check.failure === "noPools" ? "generic" : check.failure);

@@ -13,7 +13,8 @@ import {
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition, type ReactNode } from "react";
+import { StatusToast } from "@/components/ui/status-toast";
+import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import type { ReorderResult } from "@/app/organizer/[id]/schedule/actions";
 
 export type SortableScheduleItem = { id: string; movable: boolean; summary: string; content: ReactNode };
@@ -23,7 +24,9 @@ export type SortableScheduleLabels = {
   handle: string;
   fixed: string;
   recalculating: string;
-  done: string;
+  done: string; // "{n} match mis à jour"
+  doneMany: string; // "{n} matchs mis à jour"
+  doneNone: string;
   notMovable: string;
   invalid: string;
   stale: string;
@@ -34,8 +37,11 @@ export type SortableScheduleLabels = {
   generic: string;
 };
 
+type Message = { kind: "ok" | "error"; text: string; done?: boolean } | null;
+
 type Props = {
   tournamentId: string;
+  version: string; // changes when the schedule changes: the list below is rebuilt, the message above is kept
   items: SortableScheduleItem[];
   labels: SortableScheduleLabels;
   reorder: (input: unknown) => Promise<ReorderResult>;
@@ -73,13 +79,13 @@ function SortableRow({ item, labels }: { item: SortableScheduleItem; labels: Sor
   );
 }
 
-export function SortableSchedule({ tournamentId, items, labels, reorder }: Props) {
+function SortableList({ tournamentId, items, labels, reorder, setMessage, pendingLabel }: Omit<Props, "version"> & { setMessage: (m: Message) => void; pendingLabel: (pending: boolean) => void }) {
   const [ids, setIds] = useState(() => items.map((item) => item.id));
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const busy = useRef(false); // one reordering at a time
   const router = useRouter();
   const [pending, startTransition] = useTransition();
+  useEffect(() => pendingLabel(pending), [pending, pendingLabel]);
 
   const byId = new Map(items.map((item) => [item.id, item]));
   const movable = new Set(items.filter((item) => item.movable).map((item) => item.id));
@@ -118,7 +124,8 @@ export function SortableSchedule({ tournamentId, items, labels, reorder }: Props
       }
       busy.current = false;
       if (answer.ok) {
-        setMessage({ kind: "ok", text: labels.done });
+        const text = answer.updated === 0 ? labels.doneNone : (answer.updated === 1 ? labels.done : labels.doneMany).replace("{n}", String(answer.updated));
+        setMessage({ kind: "ok", text, done: true });
         router.refresh(); // the list is re-read: new order, new times, new fields
       } else {
         setIds(previous); // nothing was written: back to what the server holds
@@ -131,11 +138,7 @@ export function SortableSchedule({ tournamentId, items, labels, reorder }: Props
   const active = activeId ? byId.get(activeId) : undefined;
 
   return (
-    <div className="flex flex-col gap-3">
-      <p className="text-sm text-muted-foreground">{labels.hint}</p>
-      <p role="status" aria-live="polite" className={`min-h-5 text-sm ${message?.kind === "error" ? "font-medium text-destructive" : "text-muted-foreground"}`}>
-        {pending && !message ? labels.recalculating : (message?.text ?? "")}
-      </p>
+    <>
       <DndContext
         id={`schedule-list-${tournamentId}`}
         sensors={sensors}
@@ -154,6 +157,29 @@ export function SortableSchedule({ tournamentId, items, labels, reorder }: Props
         </SortableContext>
         <DragOverlay>{active ? <Row item={active} labels={labels} floating /> : null}</DragOverlay>
       </DndContext>
+    </>
+  );
+}
+
+export function SortableSchedule(props: Props) {
+  const { version, ...rest } = props;
+  const [message, setMessage] = useState<Message>(null);
+  const [pending, setPending] = useState(false);
+  const { labels } = props;
+
+  // the success pill disappears by itself after 5 seconds; it lives here so the list rebuilt by the refresh keeps it
+  const successShown = message?.kind === "ok" && message.done === true;
+  useEffect(() => {
+    if (!successShown) return;
+    const timer = setTimeout(() => setMessage(null), 5000);
+    return () => clearTimeout(timer);
+  }, [successShown]);
+
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-sm text-muted-foreground">{labels.hint}</p>
+      <StatusToast message={message} success={successShown} pendingText={pending ? labels.recalculating : null} />
+      <SortableList key={version} {...rest} setMessage={setMessage} pendingLabel={setPending} />
     </div>
   );
 }

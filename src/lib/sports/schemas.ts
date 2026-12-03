@@ -31,11 +31,13 @@ export type SportErrorKey =
   | "defaultsInvalid"
   | "limitsInvalid"
   | "outOfLimits"
+  | "tiebreakersUnsupported"
+  | "overallInvalid"
   | "slugTaken"
   | "generic";
 
 export const SPORT_ERROR_KEYS: SportErrorKey[] = [
-  "invalid", "invalidJson", "defaultsInvalid", "limitsInvalid", "outOfLimits", "slugTaken", "generic",
+  "invalid", "invalidJson", "defaultsInvalid", "limitsInvalid", "outOfLimits", "tiebreakersUnsupported", "overallInvalid", "slugTaken", "generic",
 ];
 
 // Zod failure -> message key: malformed JSON is told apart from other invalid input.

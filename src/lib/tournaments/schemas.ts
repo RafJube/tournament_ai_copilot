@@ -8,30 +8,54 @@ export const TOURNAMENT_STATUSES = ["draft", "open", "running", "done"] as const
 const emptyToUndefined = (value: unknown) => (typeof value === "string" && value.trim() === "" ? undefined : value);
 
 // Tournament creation form. `startsAt` is a datetime-local value in venue time ("2027-06-12T09:00").
-export const createTournamentSchema = z.object({
+const tournamentFields = z.object({
   disciplineId: z.guid(),
   name: z.string().trim().min(1).max(120),
   startsAt: z
     .string()
     .refine((value) => parseVenueDateTime(value) !== null)
     .transform((value) => parseVenueDateTime(value) as Date),
+  // desired end (same format as the start), optional: the AI format proposals try to fit before it
+  endsAt: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .refine((value) => parseVenueDateTime(value) !== null)
+      .transform((value) => parseVenueDateTime(value) as Date)
+      .optional(),
+  ),
   venue: z.preprocess(emptyToUndefined, z.string().trim().max(200).optional()),
+  // overall ranking of the whole tournament on the public page (checkbox: "on" when ticked)
+  showOverallRanking: z.preprocess((value) => value === "on" || value === true, z.boolean()),
   fieldCount: z.coerce.number().int().min(1).max(MAX_FIELDS_AT_CREATION),
   capacity: z.coerce.number().int().min(2).max(1000),
   breakMinutes: z.coerce.number().int().min(0).max(240),
   formatDescription: z.preprocess(emptyToUndefined, z.string().trim().max(2000).optional()),
 });
+
+// the desired end, when given, must come after the start
+// (a malformed value is reported by its own field: this check only compares two valid dates)
+const endAfterStart = (value: { startsAt: unknown; endsAt?: unknown }) =>
+  !(value.endsAt instanceof Date) || !(value.startsAt instanceof Date) || value.endsAt.getTime() > value.startsAt.getTime();
+const endAfterStartIssue = { path: ["endsAt"], message: "ends_before_start" };
+
+export const createTournamentSchema = tournamentFields.refine(endAfterStart, endAfterStartIssue);
 export type CreateTournamentInput = z.infer<typeof createTournamentSchema>;
 
 // Editing a DRAFT tournament: same parameters as creation, except the number of fields (managed on the Fields
 // screen, where adding or removing a field keeps the schedule consistent).
-export const updateTournamentSchema = createTournamentSchema
+export const updateTournamentSchema = tournamentFields
   .omit({ fieldCount: true })
-  .extend({ tournamentId: z.guid() });
+  .extend({ tournamentId: z.guid() })
+  .refine(endAfterStart, endAfterStartIssue);
 export type UpdateTournamentInput = z.infer<typeof updateTournamentSchema>;
 
 // Who may edit the parameters (sport, date, capacity...): an organizer only while the tournament is a draft;
 // the platform admin at any status (same power as in the database: tournaments_guard_update exempts admins).
+// Once a tournament is running or finished the format is settled: no new AI proposals, nothing to choose or apply
+// (not even for the platform admin). Only the chosen proposal is shown.
+export const isFormatLocked = (status: string) => status === "running" || status === "done";
+
 export function canEditTournament(status: string, isAdmin: boolean): boolean {
   return isAdmin || status === "draft";
 }
@@ -74,14 +98,17 @@ export function buildInitialRules(breakMinutes: number) {
 }
 
 // Maps a PostgreSQL / trigger error from editing a tournament to a UI message key.
-export function updateErrorKey(error: { code?: string; message?: string }): "capacityBelowAccepted" | "sportLocked" | "generic" {
+export function updateErrorKey(error: { code?: string; message?: string }): "capacityBelowAccepted" | "sportLocked" | "needMigration" | "generic" {
   if (error.message?.includes("capacity_below_accepted")) return "capacityBelowAccepted";
   if (error.message?.includes("forbidden_change")) return "sportLocked";
+  // a column of migration 0013 / 0015 is missing in the database
+  if (error.code === "42703" || error.code === "PGRST204") return "needMigration";
   return "generic";
 }
 
 // Maps a PostgreSQL / trigger error from creating a tournament to a UI message key.
-export function tournamentErrorKey(error: { code?: string; message?: string }): "quota" | "generic" {
+export function tournamentErrorKey(error: { code?: string; message?: string }): "quota" | "needMigration" | "generic" {
   if (error.message?.includes("tournament_quota_reached")) return "quota";
+  if (error.code === "42703" || error.code === "PGRST204") return "needMigration";
   return "generic";
 }

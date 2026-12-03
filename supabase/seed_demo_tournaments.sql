@@ -1,4 +1,4 @@
--- seed_demo_tournaments.sql — DEV / DEMO ONLY. Re-runnable: it REPLACES its own 4 tournaments (ids ...b101 to ...b104)
+-- seed_demo_tournaments.sql — DEV / DEMO ONLY. Re-runnable: it REPLACES its own 5 tournaments (ids ...b101 to ...b105)
 -- and everything attached to them. Nothing else is touched (the Hackathon of seed_tournament.sql, accounts, sports).
 --
 -- Prerequisites, in this order: the migrations, seed_disciplines.sql, and an ACCOUNT for the owner below
@@ -12,6 +12,7 @@
 --   2. "Le Tournoi du Pull Request"  basket 3x3     RUNNING   3 pools of 4, 15 min matches          (some played, one in progress, the rest to come)
 --   3. "Challenge Hand-Over"         handball       OPEN      one pool of 8, 2 x 20 min             (registrations: 6 accepted, 1 pending, 1 waiting list)
 --   4. "Badminton Open Source"       badminton      DRAFT     4 pools of 3, 2 sets to 21            (private, no team yet)
+--   5. "Volley des Développeurs"     volleyball     FINISHED  2 pools of 4, sets AND points of each set recorded (shows the set-based tie-breakers)
 -- Times of the running tournament follow the moment the seed is run (it starts 2 hours before), the finished one is in the past.
 
 -- ---------------------------------------------------------------------------------------------
@@ -52,6 +53,26 @@ begin
     else                                                                -- sets (badminton, volleyball): 2-0 or 2-1
       return case when a_wins then array[2, h1 % 2] else array[h2 % 2, 2] end;
   end case;
+end;
+$$;
+
+-- the sets of a match of a sets sport, as [[pointsA, pointsB], ...] (team A first): 2 sets to win, 2-0 or 2-1.
+-- The winner takes a set with the target score (25, or 15 in the deciding set for volleyball; 21 for badminton).
+create function pg_temp.seed_sets(p_sport text, p_key text) returns jsonb language plpgsql immutable as $$
+declare
+  a_wins boolean := pg_temp.seed_hash(p_key || 'w') % 2 = 0;
+  three boolean := pg_temp.seed_hash(p_key || 'three') % 2 = 0;
+  lost_at integer := pg_temp.seed_hash(p_key || 'lost') % 2 + 1;   -- which of the first two sets the loser takes (3-set match)
+  n integer := case when three then 3 else 2 end;
+  i integer; target integer; low integer; sets jsonb := '[]'::jsonb; winner_takes boolean;
+begin
+  for i in 1 .. n loop
+    target := case when p_sport = 'volleyball' and i = 3 then 15 when p_sport = 'volleyball' then 25 else 21 end;
+    low := (target / 3) + pg_temp.seed_hash(p_key || 'p' || i) % (target / 2);   -- never reaches target - 1: no extra points
+    winner_takes := not (three and i = lost_at);
+    sets := sets || jsonb_build_array(case when winner_takes = a_wins then jsonb_build_array(target, low) else jsonb_build_array(low, target) end);
+  end loop;
+  return sets;
 end;
 $$;
 
@@ -140,7 +161,7 @@ $$;
 -- plays the tournament: 'all' = every match finished; 'live' = what is over is finished, what is under way is in progress,
 -- the rest stays scheduled (relative to now()). Scores follow the sport.
 create function pg_temp.seed_play(p_id uuid, p_sport text, p_mode text) returns void language plpgsql as $$
-declare m record; s integer[]; v_status text;
+declare m record; s integer[]; v_status text; sets jsonb;
 begin
   for m in select id, starts_at, ends_at from public.matches where tournament_id = p_id loop
     v_status := case when p_mode = 'all' then 'done'
@@ -148,7 +169,14 @@ begin
                      when m.starts_at <= now() then 'in_progress'
                      else 'scheduled' end;
     s := pg_temp.seed_score(p_sport, m.id::text);
-    if v_status = 'done' then
+    if v_status = 'done' and p_sport = 'volleyball' then
+      -- the points of each set are recorded; the sets won follow from them
+      sets := pg_temp.seed_sets(p_sport, m.id::text);
+      update public.matches set status = 'done', set_scores = sets,
+        score_a = (select count(*) from jsonb_array_elements(sets) e where (e ->> 0)::int > (e ->> 1)::int),
+        score_b = (select count(*) from jsonb_array_elements(sets) e where (e ->> 0)::int < (e ->> 1)::int)
+      where id = m.id;
+    elsif v_status = 'done' then
       update public.matches set status = 'done', score_a = s[1], score_b = s[2] where id = m.id;
     elsif v_status = 'in_progress' then
       update public.matches set status = 'in_progress', score_a = s[1] / 2, score_b = s[2] / 2 where id = m.id;  -- partial score
@@ -178,7 +206,7 @@ begin
 
   delete from public.tournaments where id in (
     '00000000-0000-0000-0000-00000000b101', '00000000-0000-0000-0000-00000000b102',
-    '00000000-0000-0000-0000-00000000b103', '00000000-0000-0000-0000-00000000b104');
+    '00000000-0000-0000-0000-00000000b103', '00000000-0000-0000-0000-00000000b104', '00000000-0000-0000-0000-00000000b105');
 
   -- 1. FINISHED: football à 5, 8 teams, 2 pools of 4, 2 fields, 20 min + 10 min break, played 6 weeks ago
   perform pg_temp.seed_tournament('00000000-0000-0000-0000-00000000b101', 1, v_owner, 'coupe-du-compilateur', 'Coupe du Compilateur',
@@ -208,5 +236,13 @@ begin
     '4 poules de 3 équipes, 2 sets gagnants à 21 points, 10 minutes de pause entre les matchs, 3 terrains.',
     '{"pool_count": 4, "format": "round_robin", "break_minutes": 10}'::jsonb, 3, 0, 0, 0, 0, 0);
 
-  raise notice 'Seed de démonstration créé pour % : 4 tournois (terminé, en cours, inscriptions ouvertes, brouillon).', c_owner_email;
+  -- 5. FINISHED: volleyball, 8 teams, 2 pools of 4, points of every set recorded (point-based tie-breakers work)
+  perform pg_temp.seed_tournament('00000000-0000-0000-0000-00000000b105', 5, v_owner, 'volley-des-developpeurs', 'Volley des Développeurs',
+    'volleyball', date_trunc('day', v_now) - interval '20 days' + interval '9 hours', 'Gymnase du Sprint', 8, 'done', true,
+    '2 poules de 4 équipes, tous contre tous, 2 sets gagnants à 25 points (15 au set décisif), 3 points la victoire.',
+    '{"pool_count": 2, "format": "round_robin", "break_minutes": 10}'::jsonb, 2, 2, 8, 8, 0, 0);
+  perform pg_temp.seed_schedule('00000000-0000-0000-0000-00000000b105', date_trunc('day', v_now) - interval '20 days' + interval '9 hours', 30, 10);
+  perform pg_temp.seed_play('00000000-0000-0000-0000-00000000b105', 'volleyball', 'all');
+
+  raise notice 'Seed de démonstration créé pour % : 5 tournois (terminé, en cours, inscriptions ouvertes, brouillon, volley terminé).', c_owner_email;
 end $$;

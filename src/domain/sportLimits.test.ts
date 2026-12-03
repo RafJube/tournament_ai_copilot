@@ -83,4 +83,29 @@ describe("validateSportRules", () => {
   it("evaluates the defaults the engine would actually apply (pool_count defaults to 1)", () => {
     expect(validateSportRules(volley, { pool_count: { min: 2 } })).toMatchObject({ ok: false, issue: "defaults_out_of_limits" });
   });
+  it("refuses a tie-breaker the sport cannot compute from what it records", () => {
+    const sets = (track: boolean, tiebreakers: string[]) => ({
+      ...volley,
+      scoring: { type: "sets", ...(track ? { track_set_points: true } : {}) },
+      standings: { win: 3, draw: 0, loss: 0, tiebreakers },
+    });
+    expect(validateSportRules(sets(false, ["head_to_head", "set_difference", "point_difference"]), limits)).toEqual({ ok: false, issue: "tiebreakers_unsupported" });
+    expect(validateSportRules(sets(true, ["head_to_head", "set_ratio", "point_ratio"]), limits)).toMatchObject({ ok: true });
+    expect(validateSportRules(sets(true, ["goal_difference"]), limits)).toEqual({ ok: false, issue: "tiebreakers_unsupported" });
+    expect(validateSportRules(sets(true, ["nonsense"]), limits)).toEqual({ ok: false, issue: "tiebreakers_unsupported" });
+  });
+  it("checks the overall ranking criteria against what the sport records", () => {
+    const withOverall = (type: string, overall: string[], track = false) => ({
+      ...volley,
+      scoring: { type, ...(track ? { track_set_points: true } : {}) },
+      standings: { win: 3, draw: 0, loss: 0, tiebreakers: ["head_to_head"], overall_ranking: overall },
+    });
+    expect(validateSportRules(withOverall("sets", ["points", "set_difference", "point_difference"], true), limits)).toMatchObject({ ok: true });
+    expect(validateSportRules(withOverall("sets", ["points", "point_difference"], false), limits)).toEqual({ ok: false, issue: "overall_invalid" });
+    expect(validateSportRules(withOverall("sets", ["points", "goal_difference"], true), limits)).toEqual({ ok: false, issue: "overall_invalid" });
+    expect(validateSportRules(withOverall("score", ["points", "set_difference"]), limits)).toEqual({ ok: false, issue: "overall_invalid" });
+    expect(validateSportRules(withOverall("score", ["points", "goal_difference", "point_difference"]), limits)).toMatchObject({ ok: true });
+    expect(validateSportRules(withOverall("score", []), limits)).toEqual({ ok: false, issue: "overall_invalid" });
+    expect(validateSportRules(withOverall("score", ["nonsense"]), limits)).toEqual({ ok: false, issue: "overall_invalid" });
+  });
 });

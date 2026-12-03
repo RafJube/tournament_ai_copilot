@@ -1,3 +1,5 @@
+import { loadEndsAt } from "@/lib/tournaments/endsAt";
+import { TournamentStatusBadge } from "@/components/tournament/status-badge";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { z } from "zod";
@@ -12,7 +14,7 @@ import { FormatSummary } from "@/components/organizer/format-summary";
 import { FormatSyncNotice } from "@/components/organizer/format-sync";
 import { toVenueDateTimeInput } from "@/lib/time";
 import { SortableSchedule } from "@/components/organizer/sortable-schedule";
-import { clearScheduleAction, generateScheduleAction, reorderSchedule, setMatchCancelledAction, updateMatchAction } from "./actions";
+import { clearScheduleAction, generateScheduleAction, relocateFieldMatchesAction, reorderSchedule, setMatchCancelledAction, updateMatchAction } from "./actions";
 
 export default function SchedulePage({ params, searchParams }: PageProps<"/organizer/[id]/schedule">) {
   return (
@@ -52,19 +54,43 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
     return `${t.planning.schedule.conflictTypes[c.type]} : ${ids.map(label).join(" / ")}`;
   };
   const hasMatches = matches.length > 0;
+  const endsAt = await loadEndsAt(planning.supabase, id);
+  const lastEnd = matches.filter((m) => m.status !== "cancelled").reduce<string | null>((acc, m) => (acc === null || m.ends_at > acc ? m.ends_at : acc), null);
+  const overDesiredEnd = endsAt !== null && lastEnd !== null && new Date(lastEnd).getTime() > new Date(endsAt).getTime();
+  const unavailableSet = new Set(unavailable);
+  const strayCount = matches.filter((m) => m.status === "scheduled" && m.field_id !== null && unavailableSet.has(m.field_id)).length;
+  const relocated = Number(typeof query.relocated === "string" ? query.relocated : "");
 
   return (
     <>
       <OrganizerNav id={id} current="schedule" />
       <header>
         <h1 className="text-xl font-semibold">{t.planning.schedule.title}</h1>
-        <p className="text-sm text-muted-foreground">{tournament.name}</p>
+        <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">{tournament.name} <TournamentStatusBadge tournamentId={id} /></p>
       </header>
       <FormatSummary tournamentId={id} planning={planning} />
       <FormatSyncNotice tournamentId={id} planning={planning} />
 
       {errorKey ? (
         <p role="alert" className="rounded-lg border border-destructive/50 p-3 text-sm text-destructive">{t.planning.errors[errorKey]}</p>
+      ) : null}
+      {Number.isInteger(relocated) && relocated > 0 ? (
+        <p role="status" className="rounded-lg border p-3 text-sm">{(relocated === 1 ? t.planning.schedule.relocate.done : t.planning.schedule.relocate.doneMany).replace("{n}", String(relocated))}</p>
+      ) : null}
+      {overDesiredEnd && endsAt && lastEnd ? (
+        <p role="status" className="rounded-lg border border-amber-500/60 p-3 text-sm">
+          {t.planning.schedule.endWarning.replace("{end}", formatTime(lastEnd, locale)).replace("{wished}", formatTime(endsAt, locale))}
+        </p>
+      ) : null}
+      {strayCount > 0 ? (
+        <section className="flex flex-col gap-2 rounded-lg border border-amber-500/60 p-3 text-sm">
+          <h2 className="font-medium">{t.planning.schedule.relocate.title}</h2>
+          <p>{(strayCount === 1 ? t.planning.schedule.relocate.help : t.planning.schedule.relocate.helpMany).replace("{n}", String(strayCount))}</p>
+          <form action={relocateFieldMatchesAction}>
+            <input type="hidden" name="tournamentId" value={id} />
+            <Button type="submit">{t.planning.schedule.relocate.button}</Button>
+          </form>
+        </section>
       ) : null}
       {query.saved === "1" ? <p role="status" className="rounded-lg border p-3 text-sm">{t.planning.schedule.saved}</p> : null}
 
@@ -95,7 +121,7 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
         <p className="text-sm text-muted-foreground">{t.planning.schedule.none}</p>
       ) : (
         <SortableSchedule
-          key={matches.map((m) => `${m.id}:${m.field_id ?? ""}:${m.starts_at}:${m.status}`).join(",")}
+          version={matches.map((m) => `${m.id}:${m.field_id ?? ""}:${m.starts_at}:${m.status}`).join(",")}
           tournamentId={id}
           reorder={reorderSchedule}
           labels={t.planning.schedule.reorder}

@@ -1,3 +1,4 @@
+import { TournamentStatusBadge } from "@/components/tournament/status-badge";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { z } from "zod";
@@ -48,7 +49,7 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
       <OrganizerNav id={id} current="pools" />
       <header>
         <h1 className="text-xl font-semibold">{t.planning.pools.title}</h1>
-        <p className="text-sm text-muted-foreground">{tournament.name}</p>
+        <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">{tournament.name} <TournamentStatusBadge tournamentId={id} /></p>
       </header>
       <FormatSummary tournamentId={id} planning={planning} />
       <FormatSyncNotice tournamentId={id} planning={planning} />
@@ -92,7 +93,7 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
         <p className="text-sm text-muted-foreground">{t.planning.pools.noTeams}</p>
       ) : (
         <PoolsBoard
-          key={`${poolsKey}|${accepted.map((team) => `${team.id}:${team.pool_id ?? ""}:${team.pool_position ?? ""}`).join(",")}`}
+          version={`${poolsKey}|${accepted.map((team) => `${team.id}:${team.pool_id ?? ""}:${team.pool_position ?? ""}`).join(",")}`}
           tournamentId={id}
           pools={pools.map((p) => ({ id: p.id, name: p.name }))}
           teams={accepted.map((team) => ({ id: team.id, name: team.name, pool_id: team.pool_id, pool_position: team.pool_position }))}
