@@ -34,3 +34,6 @@ export function toVenueDateTimeInput(value: string | Date): string {
   const shifted = new Date(date.getTime() + zoneOffsetMinutes(date) * 60_000);
   return shifted.toISOString().slice(0, 16);
 }
+
+// current instant (a function of its own: server pages read it once per request, outside of any render logic)
+export const nowMs = (): number => Date.now();

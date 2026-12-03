@@ -3,10 +3,11 @@ import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { z } from "zod";
 import { entryConfig, maxSets, resolveRules, type EntryConfig } from "@/domain";
+import { poolColor, poolColorMap } from "@/lib/poolColors";
 import { OrganizerNav } from "@/components/organizer/organizer-nav";
 import { Button } from "@/components/ui/button";
 import { requireTournamentRole } from "@/lib/auth/guards";
-import { formatTime } from "@/lib/format";
+import { formatShortDate, formatTime } from "@/lib/format";
 import { getI18n } from "@/lib/i18n/server";
 import { loadPlanning } from "@/lib/organizer/load";
 import { saveResultAction } from "./actions";
@@ -21,7 +22,7 @@ export default function ScoresPage({ params, searchParams }: PageProps<"/organiz
   );
 }
 
-const numberInput = "h-9 w-16 rounded-md border bg-background px-2 text-center text-sm";
+const numberInput = "h-11 w-16 rounded-lg border bg-background px-2 text-center font-display text-2xl font-bold tabular-nums";
 
 type ScoreRow = { id: string; score_a: number | null; score_b: number | null; set_scores?: unknown; forfeit_team_id?: string | null };
 
@@ -33,7 +34,7 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
   const query = await searchParams;
   const s = t.planning.scores;
 
-  const { supabase, tournament, teams, fields, matches } = await loadPlanning(id);
+  const { supabase, tournament, pools, teams, fields, matches } = await loadPlanning(id);
   if (!tournament) notFound();
   const { data: statusRow } = await supabase.from("tournaments").select("status").eq("id", id).maybeSingle();
   const isDraft = statusRow?.status === "draft";
@@ -59,6 +60,8 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
   const errorKey = (Object.keys(s.errors) as (keyof typeof s.errors)[]).find((k) => k === query.error);
   const teamName = new Map(teams.map((x) => [x.id, x.name]));
   const fieldName = new Map(fields.map((x) => [x.id, x.name]));
+  const poolName = new Map(pools.map((x) => [x.id, x.name]));
+  const poolColors = poolColorMap(pools.map((x) => x.id));
   const order = { in_progress: 0, scheduled: 1, done: 2, cancelled: 3 } as const;
   const sorted = [...matches].sort((a, b) => order[a.status] - order[b.status] || a.starts_at.localeCompare(b.starts_at));
 
@@ -82,20 +85,33 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
           const nameA = teamName.get(m.team_a) ?? "?";
           const nameB = teamName.get(m.team_b) ?? "?";
           return (
-            <li key={m.id} id={`match-${m.id}`} className="flex flex-col gap-3 rounded-lg border p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                <span>
-                  {formatTime(m.starts_at, locale)}
-                  {m.field_id ? ` · ${fieldName.get(m.field_id) ?? ""}` : ""}
-                </span>
-                <span className="rounded-full border px-2 py-0.5">{s.status[m.status]}</span>
+            <li
+              key={m.id}
+              id={`match-${m.id}`}
+              className={`flex scroll-mt-24 overflow-hidden rounded-xl border bg-card shadow-sm ${m.status === "in_progress" ? "border-court ring-1 ring-court" : ""} ${m.status === "cancelled" ? "opacity-60" : ""}`}
+            >
+              {/* same time panel as the schedule cards: orange live, navy to play, grey finished */}
+              <div
+                className={`flex w-24 shrink-0 flex-col items-center justify-center gap-0.5 px-2 py-3 text-center ${
+                  m.status === "in_progress" ? "bg-court text-white" : m.status === "scheduled" ? "bg-navy text-white" : "bg-muted text-muted-foreground"
+                }`}
+              >
+                <span className="text-[11px] font-semibold uppercase tracking-wide opacity-80">{formatShortDate(m.starts_at, locale)}</span>
+                <span className="font-display text-3xl font-bold leading-none tabular-nums">{formatTime(m.starts_at, locale)}</span>
+                <span className="font-display text-lg font-semibold leading-none tabular-nums opacity-90">→ {formatTime(m.ends_at, locale)}</span>
+              </div>
+              <div className="flex min-w-0 flex-1 flex-col gap-3 p-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {m.field_id ? <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-bold">{fieldName.get(m.field_id) ?? ""}</span> : null}
+                <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${m.pool_id ? (poolColors.get(m.pool_id) ?? poolColor(null)).chip : poolColor(null).chip}`}>{m.pool_id ? poolName.get(m.pool_id) : t.tournament.unassigned}</span>
+                <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${m.status === "in_progress" ? "bg-court text-white" : m.status === "scheduled" ? "border text-muted-foreground" : "bg-muted text-muted-foreground"}`}>{s.status[m.status]}</span>
               </div>
               {here && errorKey ? <p role="alert" className="text-sm text-destructive">{s.errors[errorKey]}</p> : null}
               {here && query.saved === m.id ? <p role="status" className="text-sm">{s.saved}</p> : null}
 
               {row?.forfeit_team_id ? (
                 <div className="flex flex-col gap-1">
-                  <p className="text-sm font-medium">{nameA} {row.score_a} – {row.score_b} {nameB}</p>
+                  <p className="font-display text-xl font-semibold">{nameA} <span className="tabular-nums">{row.score_a} – {row.score_b}</span> {nameB}</p>
                   <p className="text-xs font-semibold text-destructive">{s.forfeitOf.replace("{team}", row.forfeit_team_id === m.team_a ? nameA : nameB)}</p>
                 </div>
               ) : m.status === "cancelled" ? (
@@ -108,7 +124,7 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
                   <input type="hidden" name="matchId" value={m.id} />
                   {m.status === "scheduled" ? (
                     <>
-                      <p className="text-sm font-medium">{nameA} – {nameB}</p>
+                      <p className="font-display text-xl font-semibold">{nameA} <span className="font-sans text-sm font-normal text-muted-foreground">vs</span> {nameB}</p>
                       <div><Button type="submit" name="intent" value="start">{s.start}</Button></div>
                     </>
                   ) : (
@@ -132,11 +148,11 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
                       ) : (
                         <div className="flex flex-col gap-1">
                           <div className="flex items-center gap-2 text-sm">
-                            <span className="min-w-0 flex-1 truncate font-medium">{nameA}</span>
+                            <span className="min-w-0 flex-1 break-words font-display text-xl font-semibold leading-tight">{nameA}</span>
                             <input name="scoreA" type="number" min={0} inputMode="numeric" defaultValue={row?.score_a ?? ""} aria-label={`${s.scoreOf} ${nameA}`} className={numberInput} />
                             <span>–</span>
                             <input name="scoreB" type="number" min={0} inputMode="numeric" defaultValue={row?.score_b ?? ""} aria-label={`${s.scoreOf} ${nameB}`} className={numberInput} />
-                            <span className="min-w-0 flex-1 truncate text-right font-medium">{nameB}</span>
+                            <span className="min-w-0 flex-1 break-words text-right font-display text-xl font-semibold leading-tight">{nameB}</span>
                           </div>
                           {cfg.kind === "sets" ? <p className="text-xs text-muted-foreground">{s.setsWonHelp}</p> : null}
                         </div>
@@ -151,6 +167,7 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
                   )}
                 </form>
               )}
+              </div>
             </li>
           );
         })}

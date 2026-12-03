@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { loadTournamentExtras } from "@/lib/tournaments/endsAt";
 import { resolveRules } from "@/domain/rules";
 import { scoringProfile } from "@/domain/sportDefinition";
+import { matchDelayMinutes } from "@/domain/types";
 import type { ScoreKind, SetScore, StandingsRules } from "@/domain/standings";
 import { createClient } from "@/lib/supabase/server";
 
@@ -36,6 +37,8 @@ export type PublicTournament = {
     scoreB: number | null;
     sets: SetScore[] | null; // points of each set (sets sports that record them)
     forfeitTeamId: string | null; // the team that forfeited this match, if any
+    delayMinutes: number; // how late the match is (0 = not delayed)
+    finishedAt: string | null; // real finishing moment, when known
   }[];
 };
 
@@ -55,6 +58,7 @@ export async function getPublicTournament(slug: string, client?: SupabaseClient)
   type MatchRow = {
     id: string; pool_id: string | null; field_id: string | null; team_a: string; team_b: string; starts_at: string; ends_at: string;
     status: PublicTournament["matches"][number]["status"]; score_a: number | null; score_b: number | null; set_scores?: unknown; forfeit_team_id?: string | null;
+    planned_starts_at?: string | null; planned_ends_at?: string | null; finished_at?: string | null;
   };
   const loadMatches = async (columns: string) => {
     const r = await supabase.from("matches").select(columns).eq("tournament_id", t.id).order("starts_at").order("field_id");
@@ -64,11 +68,12 @@ export async function getPublicTournament(slug: string, client?: SupabaseClient)
     supabase.from("pools").select("id, name, position").eq("tournament_id", t.id).order("position"),
     supabase.from("public_teams").select("id, name, pool_id").eq("tournament_id", t.id).order("name"),
     supabase.from("fields").select("id, name").eq("tournament_id", t.id).order("name"),
-    loadMatches(`${matchColumns}, set_scores, forfeit_team_id`),
+    loadMatches(`${matchColumns}, set_scores, forfeit_team_id, planned_starts_at, planned_ends_at, finished_at`),
   ]);
   // transitional: before migration 0012 the column does not exist (42703): read without it
   // (set_scores = 0012, forfeit_team_id = 0014: each may be missing, so fall back step by step)
   let matches = matchesWithSets;
+  if (matches.error?.code === "42703") matches = await loadMatches(`${matchColumns}, set_scores, forfeit_team_id`); // before 0017
   if (matches.error?.code === "42703") matches = await loadMatches(`${matchColumns}, set_scores`);
   if (matches.error?.code === "42703") matches = await loadMatches(matchColumns);
 
@@ -129,6 +134,12 @@ export async function getPublicTournament(slug: string, client?: SupabaseClient)
       scoreB: m.score_b,
       sets: Array.isArray(m.set_scores) ? (m.set_scores as SetScore[]) : null,
       forfeitTeamId: m.forfeit_team_id ?? null,
+      delayMinutes: matchDelayMinutes({
+        status: m.status, startsAt: new Date(m.starts_at), endsAt: new Date(m.ends_at),
+        plannedStartsAt: m.planned_starts_at ? new Date(m.planned_starts_at) : null,
+        plannedEndsAt: m.planned_ends_at ? new Date(m.planned_ends_at) : null,
+      }),
+      finishedAt: m.finished_at ?? null,
     })),
   };
 }

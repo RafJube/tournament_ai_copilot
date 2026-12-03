@@ -7,6 +7,9 @@ export type PlanningContext = Awaited<ReturnType<typeof loadPlanning>>;
 type MatchRow = {
   id: string; pool_id: string | null; field_id: string | null; team_a: string; team_b: string;
   starts_at: string; ends_at: string; status: Match["status"];
+  // migration 0017: original slot of a delayed match, real finishing moment
+  planned_starts_at?: string | null; planned_ends_at?: string | null; finished_at?: string | null;
+  forfeit_team_id?: string | null; // migration 0014
 };
 
 export const toDomainMatch = (row: MatchRow): Match => ({
@@ -18,6 +21,9 @@ export const toDomainMatch = (row: MatchRow): Match => ({
   startsAt: new Date(row.starts_at),
   endsAt: new Date(row.ends_at),
   status: row.status,
+  plannedStartsAt: row.planned_starts_at ? new Date(row.planned_starts_at) : null,
+  plannedEndsAt: row.planned_ends_at ? new Date(row.planned_ends_at) : null,
+  forfeited: Boolean(row.forfeit_team_id),
 });
 
 const TEAM_COLUMNS = "id, name, pool_id, pool_position, status, created_at";
@@ -30,13 +36,19 @@ const UNDEFINED_COLUMN = "42703"; // PostgreSQL: undefined_column (migration 000
 // where the database does not have `teams.pool_position` yet: teams are read without it.
 export async function loadPlanning(tournamentId: string) {
   const supabase = await createClient();
-  const [tournament, pools, firstTeams, fields, matches] = await Promise.all([
+  const MATCH_COLUMNS = "id, pool_id, field_id, team_a, team_b, starts_at, ends_at, status";
+  const readMatches = (columns: string) => supabase.from("matches").select(columns).eq("tournament_id", tournamentId).order("starts_at").order("field_id");
+  const [tournament, pools, firstTeams, fields, firstMatches] = await Promise.all([
     supabase.from("tournaments").select("id, name, slug, starts_at, rules, capacity, disciplines(name, default_rules)").eq("id", tournamentId).maybeSingle(),
     supabase.from("pools").select("id, name, position").eq("tournament_id", tournamentId).order("position"),
     supabase.from("teams").select(TEAM_COLUMNS).eq("tournament_id", tournamentId).order("pool_position", { ascending: true, nullsFirst: false }).order("created_at"),
     supabase.from("fields").select("id, name, is_available").eq("tournament_id", tournamentId).order("name"),
-    supabase.from("matches").select("id, pool_id, field_id, team_a, team_b, starts_at, ends_at, status").eq("tournament_id", tournamentId).order("starts_at").order("field_id"),
+    readMatches(`${MATCH_COLUMNS}, planned_starts_at, planned_ends_at, finished_at, forfeit_team_id`),
   ]);
+  // transitional: before migration 0017 these columns do not exist
+  let matches = firstMatches as unknown as { data: MatchRow[] | null; error: { code?: string; message: string } | null };
+  if (matches.error?.code === UNDEFINED_COLUMN) matches = (await readMatches(`${MATCH_COLUMNS}, forfeit_team_id`)) as unknown as typeof matches; // before 0017
+  if (matches.error?.code === UNDEFINED_COLUMN) matches = (await readMatches(MATCH_COLUMNS)) as unknown as typeof matches; // before 0014
 
   let teams = firstTeams;
   if (teams.error?.code === UNDEFINED_COLUMN) {

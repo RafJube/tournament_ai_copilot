@@ -13,6 +13,7 @@ export async function MyTeamView({ tournament, teamId, groups }: { tournament: P
   const next = mine.find((m) => m.status === "in_progress") ?? mine.find((m) => m.status === "scheduled");
   const opponent = (m: (typeof mine)[number]) => (m.teamAId === team?.id ? m.teamB : m.teamA);
   const poolName = new Map(tournament.pools.map((p) => [p.id, p.name]));
+  const poolIndex = new Map(tournament.pools.map((p, i) => [p.id, i]));
   let rank = "";
   for (const g of groups) {
     const row = g.rows.find((r) => r.teamId === team?.id);
@@ -58,7 +59,7 @@ export async function MyTeamView({ tournament, teamId, groups }: { tournament: P
             )}
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {mine.map((m) => <MatchCard key={m.id} m={m} highlight={team.id} poolName={m.poolId ? poolName.get(m.poolId) : undefined} />)}
+            {mine.map((m) => <MatchCard key={m.id} m={m} highlight={team.id} poolName={m.poolId ? poolName.get(m.poolId) : undefined} poolIndex={m.poolId ? poolIndex.get(m.poolId) : null} />)}
           </div>
         </>
       )}

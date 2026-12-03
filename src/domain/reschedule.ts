@@ -1,4 +1,4 @@
-import type { Match } from "./types";
+import { isInactiveMatch, type Match } from "./types";
 
 // Reordering the schedule by drag and drop: the order of the list becomes the chronological order and the times are
 // recalculated, so the organizer never edits a time by hand. Deterministic and pure: same input, same output.
@@ -14,7 +14,9 @@ import type { Match } from "./types";
 const MINUTE = 60_000;
 const DEFAULT_MAX_SLOTS = 2000;
 
-export type RescheduleOptions = { fieldIds: readonly string[]; strideMinutes: number; maxSlots?: number };
+// notBefore: nothing is placed before this instant (e.g. "now" when the tournament is under way); the slot grid still
+// starts at the first match of the schedule.
+export type RescheduleOptions = { fieldIds: readonly string[]; strideMinutes: number; maxSlots?: number; notBefore?: Date };
 
 export type RescheduleResult =
   | { ok: true; matches: Match[] }
@@ -37,7 +39,7 @@ export function rescheduleInOrder(matches: readonly Match[], order: readonly str
   if (order.length === 0) return { ok: true, matches: matches.map((m) => ({ ...m })) };
 
   const moving = new Set(order);
-  const active = matches.filter((m) => m.status !== "cancelled");
+  const active = matches.filter((m) => !isInactiveMatch(m));
   const origin = Math.min(...active.map((m) => m.startsAt.getTime()));
   const stride = options.strideMinutes * MINUTE;
   const maxSlots = options.maxSlots ?? DEFAULT_MAX_SLOTS;
@@ -52,7 +54,7 @@ export function rescheduleInOrder(matches: readonly Match[], order: readonly str
   for (const m of active) if (!moving.has(m.id)) occupy(m, m.startsAt.getTime(), m.endsAt.getTime(), m.fieldId);
 
   const placed = new Map<string, Match>();
-  let notBefore = origin;
+  let notBefore = Math.max(origin, options.notBefore?.getTime() ?? origin);
   for (const id of order) {
     const match = byId.get(id) as Match;
     const length = match.endsAt.getTime() - match.startsAt.getTime();
@@ -102,7 +104,7 @@ export function relocateOffFields(matches: readonly Match[], options: Reschedule
     if (fieldId) fieldBusy.set(fieldId, [...(fieldBusy.get(fieldId) ?? []), [start, end]]);
     for (const team of new Set([m.teamA, m.teamB])) teamBusy.set(team, [...(teamBusy.get(team) ?? []), [start, end]]);
   };
-  for (const m of matches) if (m.status !== "cancelled" && !moving.has(m.id)) occupy(m, m.startsAt.getTime(), m.endsAt.getTime(), m.fieldId);
+  for (const m of matches) if (!isInactiveMatch(m) && !moving.has(m.id)) occupy(m, m.startsAt.getTime(), m.endsAt.getTime(), m.fieldId);
 
   const placed = new Map<string, Match>();
   for (const match of stray) {
@@ -121,4 +123,125 @@ export function relocateOffFields(matches: readonly Match[], options: Reschedule
     if (!done) return { ok: false, reason: "no_room" };
   }
   return { ok: true, matches: matches.map((m) => placed.get(m.id) ?? { ...m }), movedIds: stray.map((m) => m.id) };
+}
+
+// ---- natural re-layout around a late (or no longer late) match in progress ---------------------------------------------
+// One algorithm for "a match in progress runs late" and for "cancel the delay":
+// - the matches in progress or finished are fixed (the late one with its new end); cancelled ones are ignored;
+// - the matches still to play are handled in chronological order of their BASE start (never earlier than it);
+// - each takes the first moment, from its base start on, where one available field is free AND both its teams are free,
+//   preferring the field it is already on, otherwise the first free available field: a delay on one field therefore
+//   spreads the matches over the other fields instead of making them wait;
+// - a match that is not bothered stays exactly where it is (same moment, same field).
+// Deterministic. The caller checks the result and writes it in one transaction.
+type Placement = { matches: Match[]; movedIds: string[] };
+
+function relayout(
+  matches: readonly Match[],
+  options: { fieldIds: readonly string[]; endOf: ReadonlyMap<string, Date>; baseOf: (m: Match) => Date; breakMinutes?: number },
+): Placement | null {
+  // the break after a match: a field and a team stay busy for `break` more minutes (0 = back to back)
+  const breakMs = Math.max(0, options.breakMinutes ?? 0) * MINUTE;
+  if (options.fieldIds.length === 0) return null;
+  const available = new Set(options.fieldIds);
+  const fieldBusy = new Map<string, Interval[]>();
+  const teamBusy = new Map<string, Interval[]>();
+  const occupy = (m: Match, start: number, end: number, fieldId: string | null) => {
+    if (fieldId) fieldBusy.set(fieldId, [...(fieldBusy.get(fieldId) ?? []), [start, end]]);
+    for (const team of new Set([m.teamA, m.teamB])) teamBusy.set(team, [...(teamBusy.get(team) ?? []), [start, end]]);
+  };
+  for (const m of matches) {
+    if (isInactiveMatch(m) || m.status === "scheduled") continue;
+    occupy(m, m.startsAt.getTime(), (options.endOf.get(m.id) ?? m.endsAt).getTime() + breakMs, m.fieldId);
+  }
+
+  const placed = new Map<string, Match>();
+  const movedIds: string[] = [];
+  const toPlay = matches
+    .filter((m) => m.status === "scheduled")
+    .sort((a, b) => options.baseOf(a).getTime() - options.baseOf(b).getTime() || a.startsAt.getTime() - b.startsAt.getTime() || a.id.localeCompare(b.id));
+  for (const m of toPlay) {
+    const base = options.baseOf(m).getTime();
+    const length = m.endsAt.getTime() - m.startsAt.getTime();
+    const teams = [...(teamBusy.get(m.teamA) ?? []), ...(teamBusy.get(m.teamB) ?? [])];
+    // candidate starts: its base, then each moment something ends (on any available field, or for one of its teams)
+    const ends = [...teams.map(([, end]) => end), ...options.fieldIds.flatMap((f) => (fieldBusy.get(f) ?? []).map(([, end]) => end))];
+    const candidates = [...new Set([base, ...ends.filter((end) => end > base)])].sort((x, y) => x - y);
+    let chosen: { start: number; fieldId: string } | null = null;
+    for (const start of candidates) {
+      const end = start + length + breakMs;
+      if (overlaps(teams, start, end)) continue;
+      const preferred = m.fieldId && available.has(m.fieldId) && !overlaps(fieldBusy.get(m.fieldId), start, end) ? m.fieldId : undefined;
+      const fieldId = preferred ?? options.fieldIds.find((f) => !overlaps(fieldBusy.get(f), start, end));
+      if (fieldId !== undefined) {
+        chosen = { start, fieldId };
+        break;
+      }
+    }
+    if (!chosen) return null; // cannot happen with finite busy intervals; kept as a safety net
+    occupy(m, chosen.start, chosen.start + length + breakMs, chosen.fieldId);
+    if (chosen.start !== m.startsAt.getTime() || chosen.fieldId !== m.fieldId) {
+      movedIds.push(m.id);
+      placed.set(m.id, { ...m, fieldId: chosen.fieldId, startsAt: new Date(chosen.start), endsAt: new Date(chosen.start + length) });
+    }
+  }
+  return { matches: matches.map((m) => placed.get(m.id) ?? { ...m }), movedIds };
+}
+
+export type DelayResult =
+  | { ok: true; matches: Match[]; movedIds: string[] } // movedIds: the matches still to play whose moment or field changed
+  | { ok: false; reason: "unknown_match" | "not_running" | "invalid_delay" | "no_field" };
+
+// A match IN PROGRESS runs late: its end is pushed back by `minutes`; the matches still to play are re-laid out around it.
+export function absorbDelay(matches: readonly Match[], lateMatchId: string, minutes: number, fieldIds: readonly string[], breakMinutes = 0): DelayResult {
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) return { ok: false, reason: "invalid_delay" };
+  const late = matches.find((m) => m.id === lateMatchId);
+  if (!late) return { ok: false, reason: "unknown_match" };
+  if (late.status !== "in_progress") return { ok: false, reason: "not_running" };
+  const extended = new Date(late.endsAt.getTime() + minutes * MINUTE);
+  const layout = relayout(matches, { fieldIds, endOf: new Map([[lateMatchId, extended]]), baseOf: (m) => m.startsAt, breakMinutes });
+  if (!layout) return { ok: false, reason: "no_field" };
+  return { ok: true, matches: layout.matches.map((m) => (m.id === lateMatchId ? { ...m, endsAt: extended } : m)), movedIds: layout.movedIds };
+}
+
+// Cancelling the delay of a match in progress: it gets its planned end back and the matches still to play are laid out
+// again from their PLANNED start (the moment they had before the delay) with the same algorithm, so they come back as early
+// as the matches that are still late allow, on any available field. `stillDelayed` = could not return to the planned moment.
+export type RestoreResult =
+  | { ok: true; matches: Match[]; items: { id: string; stillDelayed: boolean }[] }
+  | { ok: false; reason: "unknown_match" | "not_delayed" | "no_field" };
+
+export function restoreDelay(matches: readonly Match[], runningMatchId: string, fieldIds: readonly string[], breakMinutes = 0): RestoreResult {
+  const late = matches.find((m) => m.id === runningMatchId);
+  if (!late) return { ok: false, reason: "unknown_match" };
+  if (late.status !== "in_progress" || !late.plannedEndsAt) return { ok: false, reason: "not_delayed" };
+  const planned = late.plannedEndsAt;
+  const layout = relayout(matches, { fieldIds, endOf: new Map([[runningMatchId, planned]]), baseOf: (m) => m.plannedStartsAt ?? m.startsAt, breakMinutes });
+  if (!layout) return { ok: false, reason: "no_field" };
+
+  // concerned: the matches that were delayed (planned slot recorded) or that move now
+  const items: { id: string; stillDelayed: boolean }[] = [];
+  for (const before of matches) {
+    if (before.status !== "scheduled") continue;
+    const after = layout.matches.find((m) => m.id === before.id)!;
+    const moved = layout.movedIds.includes(before.id);
+    if (!before.plannedStartsAt && !moved) continue;
+    const stillDelayed = before.plannedStartsAt ? after.startsAt.getTime() > before.plannedStartsAt.getTime() : false;
+    if (moved || !stillDelayed) items.push({ id: before.id, stillDelayed });
+  }
+  return { ok: true, matches: layout.matches.map((m) => (m.id === runningMatchId ? { ...m, endsAt: planned } : m)), items };
+}
+
+// "Regenerate what remains" (and after a forfeit): every match still to play takes the EARLIEST moment, from `notBefore`
+// on, where one available field is free and both its teams are free (the break after each match respected). There is no
+// slot grid: a field freed right now (a forfeited match in progress, for instance) is used right now. The matches are
+// handled in their current chronological order; matches in progress or finished stay, forfeited and cancelled ones
+// take no slot.
+export function compactRemaining(
+  matches: readonly Match[],
+  options: { fieldIds: readonly string[]; notBefore: Date; breakMinutes?: number },
+): { ok: true; matches: Match[]; movedIds: string[] } | { ok: false; reason: "no_field" } {
+  const layout = relayout(matches, { fieldIds: options.fieldIds, endOf: new Map(), baseOf: () => options.notBefore, breakMinutes: options.breakMinutes });
+  if (!layout) return { ok: false, reason: "no_field" };
+  return { ok: true, matches: layout.matches, movedIds: layout.movedIds };
 }

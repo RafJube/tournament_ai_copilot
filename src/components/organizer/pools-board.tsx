@@ -19,6 +19,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { StatusToast } from "@/components/ui/status-toast";
+import { poolColor } from "@/lib/poolColors";
 import { containerOf, containersFromTeams, layoutVersion, moveTeam, sameLayout, toLayoutItems, UNASSIGNED, type Containers } from "@/domain/poolsLayout";
 import type { LayoutResult } from "@/app/organizer/[id]/pools/actions";
 
@@ -74,26 +75,32 @@ const fill = (text: string, values: Record<string, string | number>) =>
 
 // Presentation only (also used by the drag overlay, which must NOT register a second sortable item).
 function TeamCardView({
-  name, position, locked, handleLabel, handleProps, dimmed = false, floating = false, controls,
+  name, position, locked, handleLabel, handleProps, dimmed = false, floating = false, controls, panel = "bg-navy text-white",
 }: {
-  name: string; position: number; locked: boolean; handleLabel: string;
+  panel?: string; name: string; position: number; locked: boolean; handleLabel: string;
   handleProps?: Record<string, unknown>; dimmed?: boolean; floating?: boolean; controls?: ReactNode;
 }) {
   return (
-    <div className={`flex flex-wrap items-center gap-2 rounded-lg border bg-background p-2 text-sm ${dimmed ? "opacity-40" : ""} ${floating ? "shadow-lg" : ""}`}>
-      {/* the handle alone starts a drag: the rest of the card keeps scrolling the page on a phone */}
-      <button
-        type="button"
-        aria-label={fill(handleLabel, { team: name })}
-        disabled={locked}
-        className="flex size-8 shrink-0 touch-none items-center justify-center rounded-md border text-muted-foreground enabled:cursor-grab enabled:hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
-        {...handleProps}
-      >
-        <span aria-hidden>⋮⋮</span>
-      </button>
-      <span className="w-5 shrink-0 text-xs text-muted-foreground">{position}.</span>
-      <span className="min-w-0 flex-1 break-words font-medium">{name}</span>
-      {controls ? <div className="flex w-full items-center gap-2 pl-10">{controls}</div> : null}
+    <div className={`flex overflow-hidden rounded-xl border bg-card shadow-sm ${dimmed ? "opacity-40" : ""} ${floating ? "shadow-lg" : ""}`}>
+      {/* position in the pool, like the time panel of a match card */}
+      <span className={`flex w-11 shrink-0 items-center justify-center font-display text-2xl font-bold ${panel}`}>{position}</span>
+      <div className="flex min-w-0 flex-1 flex-col gap-2 p-2.5">
+        <div className="flex items-center gap-2">
+          <span className="min-w-0 flex-1 break-words font-display text-xl font-semibold leading-tight">{name}</span>
+          {/* the handle alone starts a drag: the rest of the card keeps scrolling the page on a phone; no handle when the pools are locked */}
+          {!locked ? (
+            <button
+              type="button"
+              aria-label={fill(handleLabel, { team: name })}
+              className="flex size-8 shrink-0 cursor-grab touch-none items-center justify-center rounded-md border text-muted-foreground hover:bg-muted"
+              {...handleProps}
+            >
+              <span aria-hidden>⋮⋮</span>
+            </button>
+          ) : null}
+        </div>
+        {controls && !locked ? <div className="flex items-center gap-2">{controls}</div> : null}
+      </div>
     </div>
   );
 }
@@ -125,16 +132,17 @@ function MoveControls({
   );
 }
 
-function SortableTeam({ id, name, position, locked, handleLabel, controls }: { id: string; name: string; position: number; locked: boolean; handleLabel: string; controls: ReactNode }) {
+function SortableTeam({ id, name, position, locked, handleLabel, controls, panel }: { panel?: string; id: string; name: string; position: number; locked: boolean; handleLabel: string; controls: ReactNode }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id, disabled: locked });
   return (
     <li ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition }}>
-      <TeamCardView name={name} position={position} locked={locked} handleLabel={handleLabel} handleProps={{ ...attributes, ...listeners }} dimmed={isDragging} controls={controls} />
+      <TeamCardView name={name} position={position} locked={locked} handleLabel={handleLabel} handleProps={{ ...attributes, ...listeners }} dimmed={isDragging} controls={controls} panel={panel} />
     </li>
   );
 }
 
-function PoolColumn({ id, title, ids, names, locked, labels, options, onMove, muted = false }: {
+function PoolColumn({ id, title, ids, names, locked, labels, options, onMove, muted = false, colorIndex = null }: {
+  colorIndex?: number | null;
   id: string; title: string; ids: string[]; names: Map<string, string>; locked: boolean; labels: PoolsBoardLabels;
   options: Option[]; onMove: (teamId: string, target: string) => void; muted?: boolean;
 }) {
@@ -143,17 +151,19 @@ function PoolColumn({ id, title, ids, names, locked, labels, options, onMove, mu
     <section
       ref={setNodeRef}
       aria-label={title}
-      className={`flex flex-col gap-2 rounded-lg border p-3 ${muted ? "border-dashed bg-muted/30" : "min-h-24"} ${isOver && !locked ? "bg-muted" : ""}`}
+      className={`flex flex-col overflow-hidden rounded-xl border shadow-sm ${muted ? "border-dashed bg-muted/30" : "min-h-24 bg-card"} ${isOver && !locked ? "ring-2 ring-court" : ""}`}
     >
-      <header className="flex items-baseline justify-between gap-2">
-        <h3 className={muted ? "text-sm font-medium text-muted-foreground" : "font-medium"}>{title}</h3>
-        <span className="text-xs text-muted-foreground">{fill(ids.length === 1 ? labels.teamsOne : labels.teams, { count: ids.length })}</span>
+      <header className={`flex items-baseline justify-between gap-2 px-3 py-2 ${muted ? "bg-muted text-muted-foreground" : poolColor(colorIndex).header}`}>
+        <h3 className="font-display text-xl font-bold">{title}</h3>
+        <span className="text-xs font-semibold opacity-80">{fill(ids.length === 1 ? labels.teamsOne : labels.teams, { count: ids.length })}</span>
       </header>
+      <div className="flex flex-col gap-2 p-3">
       <SortableContext items={ids} strategy={verticalListSortingStrategy} disabled={locked}>
         <ul className="flex flex-col gap-2">
           {ids.map((teamId, index) => (
             <SortableTeam
               key={teamId}
+              panel={muted ? undefined : poolColor(colorIndex).header}
               id={teamId}
               name={names.get(teamId) ?? "?"}
               position={index + 1}
@@ -174,6 +184,7 @@ function PoolColumn({ id, title, ids, names, locked, labels, options, onMove, mu
         </ul>
       </SortableContext>
       {ids.length === 0 ? <p className="rounded-md border border-dashed p-3 text-center text-xs text-muted-foreground">{labels.emptyPool}</p> : null}
+      </div>
     </section>
   );
 }
@@ -306,8 +317,8 @@ function PoolsBoardInner({ tournamentId, pools, teams, locked, labels, save, set
         accessibility={{ announcements, screenReaderInstructions: { draggable: labels.keyboardHelp } }}
       >
         <div className="grid gap-3 sm:grid-cols-2">
-          {pools.map((pool) => (
-            <PoolColumn key={pool.id} id={pool.id} title={pool.name} ids={containers[pool.id] ?? []} names={names} locked={locked} labels={labels} options={options} onMove={moveToContainer} />
+          {pools.map((pool, index) => (
+            <PoolColumn key={pool.id} colorIndex={index} id={pool.id} title={pool.name} ids={containers[pool.id] ?? []} names={names} locked={locked} labels={labels} options={options} onMove={moveToContainer} />
           ))}
         </div>
         {/* not a pool: a holding area under the pools for teams that have none */}

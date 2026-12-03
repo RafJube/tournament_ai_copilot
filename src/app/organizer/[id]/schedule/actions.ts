@@ -3,26 +3,32 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { detectConflicts, findConflictsForCandidate, inferScheduleTiming, isStartedMatch, relocateOffFields, rescheduleInOrder, resolveRules } from "@/domain";
+import { absorbDelay, restoreDelay, detectConflicts, findConflictsForCandidate, inferScheduleTiming, isStartedMatch, relocateOffFields, rescheduleInOrder, resolveRules } from "@/domain";
 import { requireTournamentRole } from "@/lib/auth/guards";
 import { loadPlanning, toDomainMatch } from "@/lib/organizer/load";
+import { planRegeneration } from "@/lib/organizer/regenerate";
 import { rebuildSchedule } from "@/lib/organizer/planning";
-import { parseVenueDateTime } from "@/lib/time";
 
 const base = (id: string) => `/organizer/${id}/schedule`;
-const done = (id: string, saved = false): never => {
+// `anchor` = a match id: the page comes back on that match (not at the top of the page)
+const at = (anchor?: string) => (anchor ? `#match-${anchor}` : "");
+const done = (id: string, saved = false, anchor?: string): never => {
   revalidatePath(base(id));
-  redirect(saved ? `${base(id)}?saved=1` : base(id));
+  redirect(`${saved ? `${base(id)}?saved=1` : base(id)}${at(anchor)}`);
 };
-const fail = (id: string, key: string): never => redirect(`${base(id)}?error=${key}`);
+const fail = (id: string, key: string, anchor?: string): never => redirect(`${base(id)}?error=${key}${at(anchor)}`);
 
 const idSchema = z.object({ tournamentId: z.guid() });
-const updateSchema = z.object({
-  tournamentId: z.guid(),
-  matchId: z.guid(),
-  fieldId: z.union([z.guid(), z.literal("")]),
-  start: z.string(),
-});
+
+// the break between two matches of the tournament's rules (0 when the rules cannot be read)
+const breakOf = (tournament: { rules: unknown; disciplineRules: unknown } | null): number => {
+  if (!tournament) return 0;
+  try {
+    return resolveRules(tournament.disciplineRules, tournament.rules).break_minutes;
+  } catch {
+    return 0;
+  }
+};
 const cancelSchema = z.object({ tournamentId: z.guid(), matchId: z.guid(), cancel: z.enum(["true", "false"]) });
 
 // 23P01 = exclusion_violation (a field cannot host two overlapping matches)
@@ -52,45 +58,6 @@ export async function clearScheduleAction(formData: FormData) {
   done(tournamentId);
 }
 
-// Moves a match (field and/or start time, same duration). Checked by the engine, then by the database.
-export async function updateMatchAction(formData: FormData) {
-  const parsed = updateSchema.safeParse({
-    tournamentId: formData.get("tournamentId"), matchId: formData.get("matchId"),
-    fieldId: formData.get("fieldId"), start: formData.get("start"),
-  });
-  if (!parsed.success) redirect("/dashboard");
-  const { tournamentId, matchId, fieldId, start } = parsed.data;
-  await requireTournamentRole(tournamentId, "organizer");
-
-  const startsAt = parseVenueDateTime(start);
-  if (!startsAt) fail(tournamentId, "invalid");
-
-  const { supabase, matches, fields } = await loadPlanning(tournamentId);
-  const current = matches.find((m) => m.id === matchId);
-  if (!current) fail(tournamentId, "invalid");
-  // a match in progress or finished never changes (the database refuses it too)
-  if (isStartedMatch(current!.status)) fail(tournamentId, "matchStarted");
-
-  const duration = new Date(current!.ends_at).getTime() - new Date(current!.starts_at).getTime();
-  const candidate = {
-    ...toDomainMatch(current!),
-    fieldId: fieldId === "" ? null : fieldId,
-    startsAt: startsAt!,
-    endsAt: new Date(startsAt!.getTime() + duration),
-  };
-  const unavailable = fields.filter((f) => !f.is_available).map((f) => f.id);
-  if (findConflictsForCandidate(matches.map(toDomainMatch), candidate, { unavailableFieldIds: unavailable }).length > 0) {
-    fail(tournamentId, "conflict");
-  }
-
-  const { error } = await supabase
-    .from("matches")
-    .update({ field_id: candidate.fieldId, starts_at: candidate.startsAt.toISOString(), ends_at: candidate.endsAt.toISOString() })
-    .eq("id", matchId).eq("tournament_id", tournamentId);
-  if (error) fail(tournamentId, isConflict(error) ? "conflict" : "generic");
-  done(tournamentId, true);
-}
-
 export async function setMatchCancelledAction(formData: FormData) {
   const parsed = cancelSchema.safeParse({ tournamentId: formData.get("tournamentId"), matchId: formData.get("matchId"), cancel: formData.get("cancel") });
   if (!parsed.success) redirect("/dashboard");
@@ -99,19 +66,19 @@ export async function setMatchCancelledAction(formData: FormData) {
 
   const { supabase, matches, fields } = await loadPlanning(tournamentId);
   const current = matches.find((m) => m.id === matchId);
-  if (!current) fail(tournamentId, "invalid");
+  if (!current) fail(tournamentId, "invalid", matchId);
   // only a scheduled match can be cancelled, only a cancelled one reinstated: a started or finished match is frozen
-  if (cancel === "true" ? current!.status !== "scheduled" : current!.status !== "cancelled") fail(tournamentId, "matchStarted");
+  if (cancel === "true" ? current!.status !== "scheduled" : current!.status !== "cancelled") fail(tournamentId, "matchStarted", matchId);
 
   if (cancel === "false") {
     // reinstating can re-create a conflict: check with the engine first (the database checks again)
     const unavailable = fields.filter((f) => !f.is_available).map((f) => f.id);
     const candidate = { ...toDomainMatch(current!), status: "scheduled" as const };
-    if (findConflictsForCandidate(matches.map(toDomainMatch), candidate, { unavailableFieldIds: unavailable }).length > 0) fail(tournamentId, "conflict");
+    if (findConflictsForCandidate(matches.map(toDomainMatch), candidate, { unavailableFieldIds: unavailable }).length > 0) fail(tournamentId, "conflict", matchId);
   }
   const { error } = await supabase.from("matches").update({ status: cancel === "true" ? "cancelled" : "scheduled" }).eq("id", matchId).eq("tournament_id", tournamentId);
-  if (error) fail(tournamentId, isConflict(error) ? "conflict" : "generic");
-  done(tournamentId);
+  if (error) fail(tournamentId, isConflict(error) ? "conflict" : "generic", matchId);
+  done(tournamentId, false, matchId);
 }
 
 // ---- drag and drop in the detailed list: reorder, the times are recalculated ---------------------------------------
@@ -226,4 +193,109 @@ export async function relocateFieldMatchesAction(formData: FormData) {
 
   revalidatePath(`/organizer/${tournamentId}`, "layout");
   redirect(`${base(tournamentId)}?relocated=${items.length}`);
+}
+
+// ---- a match is late / regenerate what remains -----------------------------------------------------------------
+// No AI here: the engine computes, the database writes in ONE transaction (apply_schedule), the organizer decides.
+
+const delaySchema = z.object({ tournamentId: z.guid(), matchId: z.guid(), minutes: z.coerce.number().int().min(1).max(1440) });
+
+// "This match in progress runs late by N minutes": its end is pushed back, and the matches still to play that this
+// bothers (same field, or one of its teams) are shifted just as much as needed, one after the other.
+// Checked by the engine, then written in ONE transaction by delay_running_match.
+export async function delayMatchAction(formData: FormData) {
+  const parsed = delaySchema.safeParse({ tournamentId: formData.get("tournamentId"), matchId: formData.get("matchId"), minutes: formData.get("minutes") });
+  if (!parsed.success) {
+    const id = z.guid().safeParse(formData.get("tournamentId"));
+    return id.success ? fail(id.data, "delayInvalid") : redirect("/dashboard");
+  }
+  const { tournamentId, matchId, minutes } = parsed.data;
+  await requireTournamentRole(tournamentId, "organizer");
+
+  const { supabase, tournament, fields, matches } = await loadPlanning(tournamentId);
+  const current = matches.map(toDomainMatch);
+  const fieldIds = fields.filter((f) => f.is_available).map((f) => f.id);
+  const result = absorbDelay(current, matchId, minutes, fieldIds, breakOf(tournament));
+  if (!result.ok) return fail(tournamentId, result.reason === "invalid_delay" ? "delayInvalid" : result.reason === "not_running" ? "notRunning" : result.reason === "no_field" ? "relocateNoField" : "invalid", matchId);
+
+  const unavailable = fields.filter((f) => !f.is_available).map((f) => f.id);
+  const touched = new Set([matchId, ...result.movedIds]);
+  const problems = detectConflicts(result.matches, { unavailableFieldIds: unavailable }).filter((c) =>
+    "matchIds" in c ? c.matchIds.some((id) => touched.has(id)) : touched.has(c.matchId),
+  );
+  if (problems.some((c) => c.type !== "field_unavailable")) return fail(tournamentId, "conflict", matchId);
+
+  const items = result.matches
+    .filter((m) => result.movedIds.includes(m.id))
+    .map((m) => ({ match_id: m.id, field_id: m.fieldId, starts_at: m.startsAt.toISOString(), ends_at: m.endsAt.toISOString() }));
+  const { error } = await supabase.rpc("delay_running_match", { p_match_id: matchId, p_minutes: minutes, p_items: items });
+  if (error) {
+    if (error.code === "23P01" || error.message.includes("team_overlap")) return fail(tournamentId, "conflict", matchId);
+    if (error.message.includes("match_not_running")) return fail(tournamentId, "notRunning", matchId);
+    // PGRST202 / 42883: the database function does not exist yet (migration 0016 not applied)
+    if (error.code === "PGRST202" || error.code === "42883") return fail(tournamentId, "delayMigration", matchId);
+    return fail(tournamentId, "generic", matchId);
+  }
+  revalidatePath(`/organizer/${tournamentId}`, "layout");
+  redirect(`${base(tournamentId)}?delayed=${items.length}${at(matchId)}`);
+}
+
+// Regenerate the matches still to play: they are laid out again from NOW on the available fields, around the matches in
+// progress or finished (which stay as they are). A delay is absorbed because nothing is placed before the current time.
+export async function regenerateRemainingAction(formData: FormData) {
+  const parsed = idSchema.safeParse({ tournamentId: formData.get("tournamentId") });
+  if (!parsed.success) redirect("/dashboard");
+  const { tournamentId } = parsed.data;
+  await requireTournamentRole(tournamentId, "organizer");
+
+  // the same calculation as after a forfeit (src/lib/organizer/regenerate.ts): from now, standard duration for every
+  // match still to play, around the matches in progress or finished, forfeited matches taking no slot
+  const planning = await loadPlanning(tournamentId);
+  const plan = planRegeneration(planning);
+  if (!plan.ok) return fail(tournamentId, plan.failure === "noField" ? "relocateNoField" : plan.failure === "noRoom" ? "relocateNoRoom" : plan.failure === "conflict" ? "conflict" : "rulesInvalid");
+  if (plan.items.length > 0) {
+    const { error } = await planning.supabase.rpc("apply_schedule", { p_tournament_id: tournamentId, p_items: plan.items });
+    if (error) {
+      if (error.code === "23P01" || error.message.includes("team_overlap")) return fail(tournamentId, "conflict");
+      if (error.message.includes("invalid_schedule")) return fail(tournamentId, "matchStarted");
+      return fail(tournamentId, error.code === "PGRST202" || error.code === "42883" ? "missingMigration" : "generic");
+    }
+  }
+  revalidatePath(`/organizer/${tournamentId}`, "layout");
+  redirect(`${base(tournamentId)}?regenerated=${plan.items.length}`);
+}
+
+// Cancel the delay of a match in progress: it gets its planned end back, and the matches that were pushed go back to
+// their planned slots as far as other late matches allow (restoreDelay). One transaction (cancel_delay).
+export async function cancelDelayAction(formData: FormData) {
+  const parsed = z.object({ tournamentId: z.guid(), matchId: z.guid() }).safeParse({ tournamentId: formData.get("tournamentId"), matchId: formData.get("matchId") });
+  if (!parsed.success) redirect("/dashboard");
+  const { tournamentId, matchId } = parsed.data;
+  await requireTournamentRole(tournamentId, "organizer");
+
+  const { supabase, tournament, fields, matches } = await loadPlanning(tournamentId);
+  const current = matches.map(toDomainMatch);
+  const result = restoreDelay(current, matchId, fields.filter((f) => f.is_available).map((f) => f.id), breakOf(tournament));
+  if (!result.ok) return fail(tournamentId, result.reason === "not_delayed" ? "notDelayed" : result.reason === "no_field" ? "relocateNoField" : "invalid", matchId);
+
+  const touched = new Set([matchId, ...result.items.map((i) => i.id)]);
+  const unavailable = fields.filter((f) => !f.is_available).map((f) => f.id);
+  const problems = detectConflicts(result.matches, { unavailableFieldIds: unavailable }).filter((c) =>
+    "matchIds" in c ? c.matchIds.some((id) => touched.has(id)) : touched.has(c.matchId),
+  );
+  if (problems.some((c) => c.type !== "field_unavailable")) return fail(tournamentId, "conflict", matchId);
+
+  const items = result.items.map((item) => {
+    const m = result.matches.find((x) => x.id === item.id)!;
+    return { match_id: m.id, field_id: m.fieldId, starts_at: m.startsAt.toISOString(), ends_at: m.endsAt.toISOString(), keep_planned: item.stillDelayed };
+  });
+  const { error } = await supabase.rpc("cancel_delay", { p_match_id: matchId, p_items: items });
+  if (error) {
+    if (error.code === "23P01" || error.message.includes("team_overlap")) return fail(tournamentId, "conflict", matchId);
+    if (error.message.includes("match_not_delayed")) return fail(tournamentId, "notDelayed", matchId);
+    if (error.code === "PGRST202" || error.code === "42883") return fail(tournamentId, "delayMigration", matchId);
+    return fail(tournamentId, "generic", matchId);
+  }
+  revalidatePath(`/organizer/${tournamentId}`, "layout");
+  redirect(`${base(tournamentId)}?cancelled=${items.length}${at(matchId)}`);
 }

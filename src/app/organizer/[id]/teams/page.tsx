@@ -10,7 +10,7 @@ import { getI18n } from "@/lib/i18n/server";
 import { createClient } from "@/lib/supabase/server";
 import { TEAM_STATUSES } from "@/lib/teams/schemas";
 import { isFormatLocked } from "@/lib/tournaments/schemas";
-import { forfeitTeam, setTeamStatus } from "./actions";
+import { cancelForfeit, forfeitTeam, setTeamStatus } from "./actions";
 
 export default function OrganizerTeamsPage({ params, searchParams }: PageProps<"/organizer/[id]/teams">) {
   return (
@@ -22,7 +22,7 @@ export default function OrganizerTeamsPage({ params, searchParams }: PageProps<"
   );
 }
 
-const errorKeys = ["nameTaken", "closed", "full", "started", "notRunning", "forfeitInvalid", "forfeitConfirm", "needMigration", "generic"] as const;
+const errorKeys = ["nameTaken", "closed", "full", "started", "notRunning", "forfeitInvalid", "forfeitConfirm", "needMigration", "noField", "noRoom", "conflict", "generic"] as const;
 
 async function Content({
   params,
@@ -54,6 +54,9 @@ async function Content({
     teams = plain.data as TeamRow[] | null;
   }
   const started = isFormatLocked(tournament.status); // running or done: statuses frozen, only a forfeit remains
+  const num = (key: string) => (typeof query[key] === "string" && /^\d+$/.test(query[key] as string) ? Number(query[key]) : null);
+  const replanned = num("replanned");
+  const forfeitCancelled = num("forfeitCancelled");
   const forfeitCount = typeof query.forfeited === "string" && /^\d+$/.test(query.forfeited) ? Number(query.forfeited) : null;
 
   const rows = teams ?? [];
@@ -88,6 +91,20 @@ async function Content({
           {(forfeitCount === 1 ? t.organizer.forfeitDone : t.organizer.forfeitDoneMany).replace("{n}", String(forfeitCount))}
         </p>
       ) : null}
+      {forfeitCount !== null && replanned !== null ? (
+        <p role="status" className="rounded-lg border p-3 text-sm">
+          {typeof query.replanFailed === "string"
+            ? t.organizer.forfeitReplanFailed.replace("{reason}", query.replanFailed)
+            : replanned === 0
+              ? t.organizer.forfeitReplannedNone
+              : `${(replanned === 1 ? t.organizer.forfeitReplanned : t.organizer.forfeitReplannedMany).replace("{n}", String(replanned))}${num("gain") ? ` ${t.organizer.forfeitGain.replace("{min}", String(num("gain")))}` : ""}`}
+        </p>
+      ) : null}
+      {forfeitCancelled !== null ? (
+        <p role="status" className="rounded-lg border p-3 text-sm">
+          {(forfeitCancelled === 1 ? t.organizer.forfeitCancelled : t.organizer.forfeitCancelledMany).replace("{n}", String(forfeitCancelled))}
+        </p>
+      ) : null}
       {started ? <p className="rounded-lg border border-amber-500/60 p-3 text-sm">{t.organizer.startedNote}</p> : null}
 
       {sorted.length === 0 ? (
@@ -95,18 +112,32 @@ async function Content({
       ) : (
         <ul className="flex flex-col gap-3">
           {sorted.map((team) => (
-            <li key={team.id} className="flex flex-col gap-2 rounded-lg border p-3">
+            <li key={team.id} className="flex overflow-hidden rounded-xl border bg-card shadow-sm">
+              {/* the initial on a coloured panel: navy accepted, orange pending, yellow waiting list, grey refused or withdrawn, red forfeit */}
+              <span
+                aria-hidden
+                className={`flex w-14 shrink-0 items-center justify-center font-display text-3xl font-bold ${
+                  team.forfeited_at ? "bg-destructive text-white"
+                  : team.status === "accepted" ? "bg-navy text-white"
+                  : team.status === "pending" ? "bg-court text-white"
+                  : team.status === "waitlisted" ? "bg-sun text-foreground"
+                  : "bg-muted text-muted-foreground"
+                }`}
+              >
+                {team.name.trim().charAt(0).toUpperCase()}
+              </span>
+              <div className="flex min-w-0 flex-1 flex-col gap-2 p-3">
               <div className="flex items-start justify-between gap-2">
-                <div>
-                  <p className="font-medium">{team.name}</p>
-                  <p className="text-sm text-muted-foreground">{team.contact_email}</p>
+                <div className="min-w-0">
+                  <p className="break-words font-display text-xl font-semibold leading-tight">{team.name}</p>
+                  <p className="break-all text-sm text-muted-foreground">{team.contact_email}</p>
                 </div>
                 <span className="flex flex-wrap justify-end gap-1">
-                  <span className="rounded-full border px-2 py-0.5 text-xs">
+                  <span className="rounded-full border px-2.5 py-0.5 text-xs font-semibold">
                     {t.teams.status[team.status as keyof typeof t.teams.status]}
                   </span>
                   {team.forfeited_at ? (
-                    <span className="rounded-full border border-destructive/50 px-2 py-0.5 text-xs font-medium text-destructive">{t.organizer.forfeitBadge}</span>
+                    <span className="rounded-full bg-destructive px-2.5 py-0.5 text-xs font-bold text-white">{t.organizer.forfeitBadge}</span>
                   ) : null}
                 </span>
               </div>
@@ -122,6 +153,12 @@ async function Content({
                     <Button type="submit" size="sm" variant="outline">
                       {t.organizer.forfeit}
                     </Button>
+                  </form>
+                ) : tournament.status === "running" && team.forfeited_at ? (
+                  <form action={cancelForfeit}>
+                    <input type="hidden" name="teamId" value={team.id} />
+                    <input type="hidden" name="tournamentId" value={id} />
+                    <Button type="submit" size="sm" variant="outline">{t.organizer.cancelForfeit}</Button>
                   </form>
                 ) : null
               ) : (
@@ -150,6 +187,7 @@ async function Content({
                 ) : null}
               </form>
               )}
+              </div>
             </li>
           ))}
         </ul>

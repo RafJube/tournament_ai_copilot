@@ -1,3 +1,4 @@
+import { poolColor } from "@/lib/poolColors";
 import type { OverallRow } from "@/domain/overallRanking";
 import type { StandingRow } from "@/domain/standings";
 import type { Messages } from "@/lib/i18n/fr";
@@ -10,9 +11,12 @@ export function Standings({ groups, labels }: { groups: PoolStandings[]; labels:
   const anyTie = groups.some((group) => group.rows.some((row) => row.tied));
   return (
     <div className="grid gap-5 lg:grid-cols-2">
-      {groups.map((group) => (
+      {groups.map((group, groupIndex) => (
         <section key={group.poolId} className="flex flex-col gap-2 rounded-2xl border bg-card p-4 shadow-sm">
-          <h3 className="font-display text-2xl font-bold">{group.poolName}</h3>
+          <h3 className="flex items-center gap-2 font-display text-2xl font-bold">
+            <span aria-hidden className={`size-3.5 rounded-full ${poolColor(groupIndex).dot}`} />
+            {group.poolName}
+          </h3>
           <div className="overflow-x-auto">
             <table className="w-full text-base">
               <thead className="text-xs text-muted-foreground">

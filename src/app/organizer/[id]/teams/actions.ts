@@ -1,11 +1,14 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { z } from "zod";
 import { redirect } from "next/navigation";
 import { requireTournamentRole } from "@/lib/auth/guards";
 import { createClient } from "@/lib/supabase/server";
 import { forfeitWinnerScore, resolveRules } from "@/domain";
 import { isFormatLocked } from "@/lib/tournaments/schemas";
+import { loadPlanning } from "@/lib/organizer/load";
+import { planRegeneration } from "@/lib/organizer/regenerate";
 import { forfeitSchema, reviewSchema, teamErrorKey } from "@/lib/teams/schemas";
 
 export async function setTeamStatus(formData: FormData) {
@@ -68,7 +71,46 @@ export async function forfeitTeam(formData: FormData) {
 
   const { data, error } = await supabase.rpc("forfeit_team", { p_team_id: teamId, p_winner_score: winnerScore });
   if (error) redirect(`${base}?error=${teamErrorKey(error)}`);
+
+  // the planning is recalculated around what remains: the forfeited matches free their slots (a failure here does not
+  // undo the forfeit: the organizer can regenerate the remaining matches from the Planning screen)
+  let replanned = 0;
+  let gain = 0;
+  let replanFailed: string | null = null;
+  const plan = planRegeneration(await loadPlanning(parsed.data.tournamentId));
+  if (!plan.ok) {
+    replanFailed = plan.failure;
+  } else if (plan.items.length > 0) {
+    const applied = await supabase.rpc("apply_schedule", { p_tournament_id: parsed.data.tournamentId, p_items: plan.items });
+    if (applied.error) replanFailed = applied.error.code === "PGRST202" || applied.error.code === "42883" ? "migration" : "write";
+    else {
+      replanned = plan.items.length;
+      if (plan.endBefore && plan.endAfter) gain = Math.max(0, Math.round((plan.endBefore.getTime() - plan.endAfter.getTime()) / 60_000));
+    }
+  }
   revalidatePath(base);
   revalidatePath(`/organizer/${parsed.data.tournamentId}`, "layout");
-  redirect(`${base}?forfeited=${typeof data === "number" ? data : 0}`);
+  redirect(`${base}?forfeited=${typeof data === "number" ? data : 0}&replanned=${replanned}&gain=${gain}${replanFailed ? `&replanFailed=${replanFailed}` : ""}`);
+}
+
+// Cancel the forfeit of a team: it plays again, the matches it lost by forfeit are "to play" again and the matches still to
+// play are laid out again from now (the same calculation as "Regenerate the remaining matches"). One transaction.
+export async function cancelForfeit(formData: FormData) {
+  const tournamentId = typeof formData.get("tournamentId") === "string" ? String(formData.get("tournamentId")) : "";
+  const parsed = z.object({ teamId: z.guid(), tournamentId: z.guid() }).safeParse({ teamId: formData.get("teamId"), tournamentId });
+  if (!parsed.success) redirect(tournamentId ? `/organizer/${tournamentId}/teams?error=generic` : "/dashboard");
+  await requireTournamentRole(parsed.data.tournamentId, "organizer");
+
+  const base = `/organizer/${parsed.data.tournamentId}/teams`;
+  const supabase = await createClient();
+  const planning = await loadPlanning(parsed.data.tournamentId);
+  const restore = new Set(planning.matches.filter((m) => m.forfeit_team_id === parsed.data.teamId).map((m) => m.id));
+  const plan = planRegeneration(planning, { restoreMatchIds: restore });
+  if (!plan.ok) redirect(`${base}?error=${plan.failure === "noField" ? "noField" : plan.failure === "noRoom" ? "noRoom" : plan.failure === "conflict" ? "conflict" : "generic"}`);
+
+  const { data, error } = await supabase.rpc("cancel_forfeit", { p_team_id: parsed.data.teamId, p_items: plan.items });
+  if (error) redirect(`${base}?error=${teamErrorKey(error)}`);
+  revalidatePath(base);
+  revalidatePath(`/organizer/${parsed.data.tournamentId}`, "layout");
+  redirect(`${base}?forfeitCancelled=${typeof data === "number" ? data : 0}`);
 }

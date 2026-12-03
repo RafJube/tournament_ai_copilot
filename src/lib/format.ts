@@ -13,3 +13,7 @@ export const formatDate = (iso: string | Date, locale: Locale = "fr") =>
 
 export const formatTimeRange = (start: string | Date, end: string | Date, locale: Locale = "fr") =>
   `${formatTime(start, locale)} – ${formatTime(end, locale)}`;
+
+// short date for compact cards: "jeu. 3 déc."
+export const formatShortDate = (iso: string | Date, locale: Locale = "fr") =>
+  new Intl.DateTimeFormat(INTL_TAG[locale], { weekday: "short", day: "numeric", month: "short", timeZone: DISPLAY_TIME_ZONE }).format(new Date(iso));

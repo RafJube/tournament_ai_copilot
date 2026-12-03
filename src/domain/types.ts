@@ -11,9 +11,25 @@ export type Match = {
   startsAt: Date;
   endsAt: Date;
   status: MatchStatus;
+  // original slot of a match that a delay touched (null/absent = never delayed)
+  plannedStartsAt?: Date | null;
+  plannedEndsAt?: Date | null;
+  // a match lost by forfeit is never played: it takes no slot (field or teams), like a cancelled one
+  forfeited?: boolean;
 };
 
+export const isInactiveMatch = (m: Pick<Match, "status" | "forfeited">): boolean => m.status === "cancelled" || m.forfeited === true;
+
 export type Pair = readonly [string, string];
+
+// Minutes of delay of a match: a match in progress -> how much its end was pushed back; a match still to play -> how much
+// its start was pushed back. 0 when it was never delayed, or when it is finished or cancelled.
+export function matchDelayMinutes(m: Pick<Match, "status" | "startsAt" | "endsAt" | "plannedStartsAt" | "plannedEndsAt">): number {
+  const minutes = (later: Date, earlier: Date) => Math.round((later.getTime() - earlier.getTime()) / 60_000);
+  if (m.status === "in_progress" && m.plannedEndsAt) return Math.max(0, minutes(m.endsAt, m.plannedEndsAt));
+  if (m.status === "scheduled" && m.plannedStartsAt) return Math.max(0, minutes(m.startsAt, m.plannedStartsAt));
+  return 0;
+}
 
 // A match in progress or finished is frozen: its teams, pool, field and times can no longer change.
 export const isStartedMatch = (status: string): boolean => status === "in_progress" || status === "done";

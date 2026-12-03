@@ -1058,3 +1058,213 @@ begin
   if n <> 1 then raise exception 'FAIL T16b: option could not be switched on'; end if;
   update public.tournaments set show_overall_ranking = false where id = tid;
 end $$;
+
+-- T17 a match in progress runs late: its end moves later, the bothered matches follow --------------------------
+do $$
+declare
+  v_t uuid := gen_random_uuid(); f1 uuid := gen_random_uuid();
+  s1 uuid := gen_random_uuid(); s2 uuid := gen_random_uuid(); s3 uuid := gen_random_uuid(); s4 uuid := gen_random_uuid();
+  m_live uuid := gen_random_uuid(); m_next uuid := gen_random_uuid(); m_done uuid := gen_random_uuid(); r record;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a004', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at) values (v_t, 'delay-test', 'Delay', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02');
+  insert into public.fields (id, tournament_id, name) values (f1, v_t, 'F1');
+  insert into public.teams (id, tournament_id, name, contact_email, status) values
+    (s1, v_t, 'A', 'a@demo.test', 'pending'), (s2, v_t, 'B', 'b@demo.test', 'pending'), (s3, v_t, 'C', 'c@demo.test', 'pending'), (s4, v_t, 'D', 'd@demo.test', 'pending');
+  insert into public.matches (id, tournament_id, field_id, team_a, team_b, starts_at, ends_at, status) values
+    (m_done, v_t, f1, s3, s4, '2027-12-05 08:00+02', '2027-12-05 08:30+02', 'done'),
+    (m_live, v_t, f1, s1, s2, '2027-12-05 09:00+02', '2027-12-05 09:30+02', 'in_progress'),
+    (m_next, v_t, f1, s1, s3, '2027-12-05 09:40+02', '2027-12-05 10:10+02', 'scheduled');
+
+  -- directly: the end of a running match can move later, not earlier, and nothing else of it changes
+  begin update public.matches set ends_at = '2027-12-05 09:20+02' where id = m_live;
+    raise exception 'FAIL T17a: end of a running match moved earlier'; exception when check_violation then null; end;
+  begin update public.matches set starts_at = '2027-12-05 08:50+02' where id = m_live;
+    raise exception 'FAIL T17b: start of a running match changed'; exception when check_violation then null; end;
+  begin update public.matches set ends_at = '2027-12-05 08:40+02' where id = m_done;
+    raise exception 'FAIL T17c: end of a finished match changed'; exception when check_violation then null; end;
+
+  -- the extension alone would overlap the next match on the field: not through delay_running_match with the right items
+  perform public.delay_running_match(m_live, 25, jsonb_build_array(jsonb_build_object(
+    'match_id', m_next, 'field_id', f1, 'starts_at', '2027-12-05 09:55+02', 'ends_at', '2027-12-05 10:25+02')));
+  select * into r from public.matches where id = m_live;
+  if r.ends_at <> '2027-12-05 09:55+02'::timestamptz or r.status <> 'in_progress' then raise exception 'FAIL T17d: running match not extended by 25 minutes'; end if;
+  select * into r from public.matches where id = m_next;
+  if r.starts_at <> '2027-12-05 09:55+02'::timestamptz then raise exception 'FAIL T17e: bothered match not moved'; end if;
+  if (select ends_at from public.matches where id = m_done) <> '2027-12-05 08:30+02'::timestamptz then raise exception 'FAIL T17f: finished match touched'; end if;
+
+  -- refused: wrong delay, a match that is not running, items that do not fit (team overlap), nothing is kept
+  begin perform public.delay_running_match(m_live, 0, '[]'::jsonb);
+    raise exception 'FAIL T17g: delay of 0 accepted'; exception when invalid_parameter_value then null; end;
+  begin perform public.delay_running_match(m_next, 10, '[]'::jsonb);
+    raise exception 'FAIL T17h: a scheduled match was delayed as if running'; exception when check_violation then null; end;
+  begin perform public.delay_running_match(m_live, 30, '[]'::jsonb);   -- would overlap m_next (field and team): nothing moved
+    raise exception 'FAIL T17i: overlapping extension accepted'; exception when exclusion_violation then null; end;
+  if (select ends_at from public.matches where id = m_live) <> '2027-12-05 09:55+02'::timestamptz then raise exception 'FAIL T17j: a refused delay changed the match'; end if;
+
+  -- someone who is not an organizer cannot do it
+  reset role;
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a005', true);
+  set local role authenticated;
+  begin perform public.delay_running_match(m_live, 5, '[]'::jsonb);
+    raise exception 'FAIL T17k: a non-organizer delayed a match'; exception when insufficient_privilege or invalid_parameter_value then null; end;
+  reset role;
+end $$;
+
+-- T18 a delay is remembered and can be cancelled ------------------------------------------------------------
+do $$
+declare
+  v_t uuid := gen_random_uuid(); f1 uuid := gen_random_uuid();
+  s1 uuid := gen_random_uuid(); s2 uuid := gen_random_uuid(); s3 uuid := gen_random_uuid();
+  m_live uuid := gen_random_uuid(); m_next uuid := gen_random_uuid(); r record;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at) values (v_t, 'cancel-delay-test', 'CancelDelay', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02');
+  insert into public.fields (id, tournament_id, name) values (f1, v_t, 'F1');
+  insert into public.teams (id, tournament_id, name, contact_email, status) values
+    (s1, v_t, 'A', 'a@demo.test', 'pending'), (s2, v_t, 'B', 'b@demo.test', 'pending'), (s3, v_t, 'C', 'c@demo.test', 'pending');
+  insert into public.matches (id, tournament_id, field_id, team_a, team_b, starts_at, ends_at, status) values
+    (m_live, v_t, f1, s1, s2, '2027-12-05 09:00+02', '2027-12-05 09:30+02', 'in_progress'),
+    (m_next, v_t, f1, s1, s3, '2027-12-05 09:40+02', '2027-12-05 10:10+02', 'scheduled');
+
+  -- nothing to cancel yet
+  begin perform public.cancel_delay(m_live, '[]'::jsonb);
+    raise exception 'FAIL T18a: cancelled a delay that does not exist'; exception when check_violation then null; end;
+
+  -- a 25 minute delay: original slots are remembered
+  perform public.delay_running_match(m_live, 25, jsonb_build_array(jsonb_build_object(
+    'match_id', m_next, 'field_id', f1, 'starts_at', '2027-12-05 09:55+02', 'ends_at', '2027-12-05 10:25+02')));
+  select * into r from public.matches where id = m_live;
+  if r.planned_ends_at <> '2027-12-05 09:30+02'::timestamptz or r.ends_at <> '2027-12-05 09:55+02'::timestamptz then raise exception 'FAIL T18b: running match planned/current end'; end if;
+  select * into r from public.matches where id = m_next;
+  if r.planned_starts_at <> '2027-12-05 09:40+02'::timestamptz or r.planned_ends_at <> '2027-12-05 10:10+02'::timestamptz then raise exception 'FAIL T18c: pushed match planned slot'; end if;
+
+  -- a second delay keeps the FIRST planned slots
+  perform public.delay_running_match(m_live, 5, jsonb_build_array(jsonb_build_object(
+    'match_id', m_next, 'field_id', f1, 'starts_at', '2027-12-05 10:00+02', 'ends_at', '2027-12-05 10:30+02')));
+  select * into r from public.matches where id = m_next;
+  if r.planned_starts_at <> '2027-12-05 09:40+02'::timestamptz then raise exception 'FAIL T18d: planned slot overwritten by a second delay'; end if;
+
+  -- the end cannot go earlier than planned, directly
+  begin update public.matches set ends_at = '2027-12-05 09:20+02' where id = m_live;
+    raise exception 'FAIL T18e: end earlier than planned'; exception when check_violation then null; end;
+
+  -- cancel: everything goes back, the planned slots are cleared
+  perform public.cancel_delay(m_live, jsonb_build_array(jsonb_build_object(
+    'match_id', m_next, 'field_id', f1, 'starts_at', '2027-12-05 09:40+02', 'ends_at', '2027-12-05 10:10+02', 'keep_planned', false)));
+  select * into r from public.matches where id = m_live;
+  if r.ends_at <> '2027-12-05 09:30+02'::timestamptz or r.planned_ends_at is not null then raise exception 'FAIL T18f: running match not restored'; end if;
+  select * into r from public.matches where id = m_next;
+  if r.starts_at <> '2027-12-05 09:40+02'::timestamptz or r.planned_starts_at is not null then raise exception 'FAIL T18g: pushed match not restored'; end if;
+  reset role;
+end $$;
+
+-- T19 a forfeited match no longer occupies its field or its teams -------------------------------------------
+do $$
+declare
+  v_t uuid := gen_random_uuid(); f1 uuid := gen_random_uuid();
+  s1 uuid := gen_random_uuid(); s2 uuid := gen_random_uuid(); s3 uuid := gen_random_uuid(); s4 uuid := gen_random_uuid();
+  m_forf uuid := gen_random_uuid(); m_other uuid := gen_random_uuid(); r record;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, status) values (v_t, 'forfeit-slot-test', 'ForfeitSlot', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02', 'draft');
+  insert into public.fields (id, tournament_id, name) values (f1, v_t, 'F1');
+  insert into public.teams (id, tournament_id, name, contact_email, status) values
+    (s1, v_t, 'A', 'a@demo.test', 'pending'), (s2, v_t, 'B', 'b@demo.test', 'pending'), (s3, v_t, 'C', 'c@demo.test', 'pending'), (s4, v_t, 'D', 'd@demo.test', 'pending');
+  update public.teams set status = 'accepted' where tournament_id = v_t;
+  insert into public.matches (id, tournament_id, field_id, team_a, team_b, starts_at, ends_at, status) values
+    (m_forf, v_t, f1, s1, s2, '2027-12-05 11:00+02', '2027-12-05 12:00+02', 'scheduled'),
+    (m_other, v_t, f1, s3, s4, '2027-12-05 13:00+02', '2027-12-05 14:00+02', 'scheduled');
+  update public.tournaments set status = 'running' where id = v_t;
+  perform public.forfeit_team(s1, 2);   -- m_forf becomes a forfeited match (done), team A loses
+
+  -- the slot of the forfeited match is free: another match can take its field at the same time ...
+  perform public.apply_schedule(v_t, jsonb_build_array(jsonb_build_object(
+    'match_id', m_other, 'field_id', f1, 'starts_at', '2027-12-05 11:00+02', 'ends_at', '2027-12-05 12:00+02')));
+  select * into r from public.matches where id = m_other;
+  if r.starts_at <> '2027-12-05 11:00+02'::timestamptz then raise exception 'FAIL T19a: slot of a forfeited match still occupied'; end if;
+  -- ... but the forfeited result is still there
+  select * into r from public.matches where id = m_forf;
+  if r.status <> 'done' or r.score_a <> 0 or r.score_b <> 2 then raise exception 'FAIL T19b: forfeited result lost'; end if;
+  reset role;
+end $$;
+
+-- T20 a forfeit can be cancelled: the team plays again, its lost matches are to be played again ------------------
+do $$
+declare
+  v_t uuid := gen_random_uuid(); f1 uuid := gen_random_uuid();
+  s1 uuid := gen_random_uuid(); s2 uuid := gen_random_uuid(); s3 uuid := gen_random_uuid();
+  m1 uuid := gen_random_uuid(); m2 uuid := gen_random_uuid(); m_other uuid := gen_random_uuid(); r record; n integer;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, status) values (v_t, 'cancel-forfeit-test', 'CancelForfeit', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02', 'draft');
+  insert into public.fields (id, tournament_id, name) values (f1, v_t, 'F1');
+  insert into public.teams (id, tournament_id, name, contact_email, status) values
+    (s1, v_t, 'A', 'a@demo.test', 'pending'), (s2, v_t, 'B', 'b@demo.test', 'pending'), (s3, v_t, 'C', 'c@demo.test', 'pending');
+  update public.teams set status = 'accepted' where tournament_id = v_t;
+  insert into public.matches (id, tournament_id, field_id, team_a, team_b, starts_at, ends_at, status) values
+    (m1, v_t, f1, s1, s2, '2027-12-05 10:00+02', '2027-12-05 11:00+02', 'scheduled'),
+    (m2, v_t, f1, s1, s3, '2027-12-05 11:00+02', '2027-12-05 12:00+02', 'scheduled'),
+    (m_other, v_t, f1, s2, s3, '2027-12-05 12:00+02', '2027-12-05 13:00+02', 'scheduled');
+  update public.tournaments set status = 'running' where id = v_t;
+  perform public.forfeit_team(s1, 2);
+  -- the match of the others takes the slot of the forfeited m1
+  perform public.apply_schedule(v_t, jsonb_build_array(jsonb_build_object('match_id', m_other, 'field_id', f1, 'starts_at', '2027-12-05 10:00+02', 'ends_at', '2027-12-05 11:00+02')));
+
+  -- not forfeited team / direct undo are refused
+  begin perform public.cancel_forfeit(s2, '[]'::jsonb);
+    raise exception 'FAIL T20a: cancelled a forfeit that does not exist'; exception when invalid_parameter_value then null; end;
+  begin update public.teams set forfeited_at = null where id = s1;
+    raise exception 'FAIL T20b: forfeit undone directly'; exception when check_violation then null; end;
+  begin update public.matches set status = 'scheduled', score_a = null, score_b = null, forfeit_team_id = null where id = m1;
+    raise exception 'FAIL T20c: forfeited match given back directly'; exception when check_violation then null; end;
+
+  -- cancel: the 2 lost matches are to play again, placed by the items (m1 can no longer stay at 10:00 on F1: m_other is there)
+  select public.cancel_forfeit(s1, jsonb_build_array(
+    jsonb_build_object('match_id', m1, 'field_id', f1, 'starts_at', '2027-12-05 11:00+02', 'ends_at', '2027-12-05 12:00+02'),
+    jsonb_build_object('match_id', m2, 'field_id', f1, 'starts_at', '2027-12-05 12:00+02', 'ends_at', '2027-12-05 13:00+02'),
+    jsonb_build_object('match_id', m_other, 'field_id', f1, 'starts_at', '2027-12-05 10:00+02', 'ends_at', '2027-12-05 11:00+02'))) into n;
+  if n <> 2 then raise exception 'FAIL T20d: expected 2 matches restored, got %', n; end if;
+  if (select forfeited_at from public.teams where id = s1) is not null then raise exception 'FAIL T20e: team still marked as forfeited'; end if;
+  select * into r from public.matches where id = m1;
+  if r.status <> 'scheduled' or r.score_a is not null or r.forfeit_team_id is not null or r.field_id <> f1 or r.starts_at <> '2027-12-05 11:00+02'::timestamptz then
+    raise exception 'FAIL T20f: restored match not scheduled/placed';
+  end if;
+  -- cancelling twice is refused
+  begin perform public.cancel_forfeit(s1, '[]'::jsonb);
+    raise exception 'FAIL T20g: cancelled twice'; exception when invalid_parameter_value then null; end;
+  reset role;
+end $$;
+
+-- T21 a planning laid out again clears the delay reference of the matches that move -------------------------------
+do $$
+declare
+  v_t uuid := gen_random_uuid(); f1 uuid := gen_random_uuid(); f2 uuid := gen_random_uuid();
+  s1 uuid := gen_random_uuid(); s2 uuid := gen_random_uuid(); s3 uuid := gen_random_uuid(); s4 uuid := gen_random_uuid();
+  m_live uuid := gen_random_uuid(); m_next uuid := gen_random_uuid(); r record;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at) values (v_t, 'reset-delay-test', 'ResetDelay', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02');
+  insert into public.fields (id, tournament_id, name) values (f1, v_t, 'F1'), (f2, v_t, 'F2');
+  insert into public.teams (id, tournament_id, name, contact_email, status) values
+    (s1, v_t, 'A', 'a@demo.test', 'pending'), (s2, v_t, 'B', 'b@demo.test', 'pending'), (s3, v_t, 'C', 'c@demo.test', 'pending'), (s4, v_t, 'D', 'd@demo.test', 'pending');
+  insert into public.matches (id, tournament_id, field_id, team_a, team_b, starts_at, ends_at, status) values
+    (m_live, v_t, f1, s1, s2, '2027-12-05 09:00+02', '2027-12-05 09:30+02', 'in_progress'),
+    (m_next, v_t, f1, s3, s4, '2027-12-05 09:40+02', '2027-12-05 10:10+02', 'scheduled');
+  perform public.delay_running_match(m_live, 25, jsonb_build_array(jsonb_build_object(
+    'match_id', m_next, 'field_id', f1, 'starts_at', '2027-12-05 09:55+02', 'ends_at', '2027-12-05 10:25+02')));
+  select * into r from public.matches where id = m_next;
+  if r.planned_starts_at is null then raise exception 'FAIL T21a: delay reference not recorded'; end if;
+
+  -- laid out again (apply_schedule): the reference is gone, the match is no longer "late"
+  perform public.apply_schedule(v_t, jsonb_build_array(jsonb_build_object(
+    'match_id', m_next, 'field_id', f2, 'starts_at', '2027-12-05 09:40+02', 'ends_at', '2027-12-05 10:10+02')));
+  select * into r from public.matches where id = m_next;
+  if r.planned_starts_at is not null or r.planned_ends_at is not null then raise exception 'FAIL T21b: delay reference kept after a re-layout'; end if;
+  reset role;
+end $$;

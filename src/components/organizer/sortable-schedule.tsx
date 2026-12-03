@@ -55,16 +55,19 @@ function Row({ item, labels, floating = false, dimmed = false, handleProps }: {
 }) {
   return (
     <div className={`flex items-start gap-2 ${dimmed ? "opacity-40" : ""} ${floating ? "rounded-lg bg-background shadow-lg" : ""}`}>
-      <button
-        type="button"
-        aria-label={fill(labels.handle, { match: item.summary })}
-        title={item.movable ? undefined : labels.fixed}
-        disabled={!item.movable}
-        className="mt-3 flex size-8 shrink-0 touch-none items-center justify-center rounded-md border text-muted-foreground enabled:cursor-grab enabled:hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
-        {...handleProps}
-      >
-        <span aria-hidden>⋮⋮</span>
-      </button>
+      {item.movable ? (
+        <button
+          type="button"
+          aria-label={fill(labels.handle, { match: item.summary })}
+          className="mt-3 flex size-8 shrink-0 cursor-grab touch-none items-center justify-center rounded-md border text-muted-foreground hover:bg-muted"
+          {...handleProps}
+        >
+          <span aria-hidden>⋮⋮</span>
+        </button>
+      ) : (
+        // not applicable (in progress, finished or cancelled): no handle, an empty space keeps the cards aligned
+        <span aria-hidden className="size-8 shrink-0" />
+      )}
       <div className="min-w-0 flex-1">{item.content}</div>
     </div>
   );

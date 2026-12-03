@@ -1,4 +1,4 @@
-import type { Match } from "./types";
+import { isInactiveMatch, type Match } from "./types";
 
 export type Conflict =
   | { type: "invalid_time"; matchId: string }
@@ -14,7 +14,7 @@ function overlaps(a: Match, b: Match): boolean {
   return a.startsAt < b.endsAt && b.startsAt < a.endsAt;
 }
 
-const isActive = (m: Match) => m.status !== "cancelled";
+const isActive = (m: Match) => !isInactiveMatch(m);
 
 // Detect every conflict in a schedule. Cancelled matches are ignored.
 export function detectConflicts(matches: readonly Match[], options: Options = {}): Conflict[] {

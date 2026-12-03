@@ -8,7 +8,7 @@ import { requireTournamentRole } from "@/lib/auth/guards";
 import { loadPlanning } from "@/lib/organizer/load";
 
 const base = (id: string) => `/organizer/${id}/scores`;
-const fail = (id: string, key: string, matchId?: string): never =>
+const failScores = (id: string, key: string, matchId?: string): never =>
   redirect(`${base(id)}?error=${key}${matchId ? `&m=${matchId}` : ""}${matchId ? `#match-${matchId}` : ""}`);
 
 const schema = z.object({
@@ -27,6 +27,10 @@ export async function saveResultAction(formData: FormData) {
   });
   if (!parsed.success) redirect("/dashboard");
   const { tournamentId, matchId, intent } = parsed.data;
+  // started from the Planning: the page comes back to the Planning (errors there use the planning messages)
+  const fromSchedule = formData.get("from") === "schedule";
+  const fail = (id: string, key: string, anchor?: string): never =>
+    fromSchedule ? redirect(`/organizer/${id}/schedule?error=${key === "needMigration" ? "missingMigration" : "generic"}${anchor ? `#match-${anchor}` : ""}`) : failScores(id, key, anchor);
   await requireTournamentRole(tournamentId, "organizer");
 
   const { supabase, tournament, matches } = await loadPlanning(tournamentId);
@@ -68,11 +72,17 @@ export async function saveResultAction(formData: FormData) {
   }
 
   // the sets are written together with the scores (the database checks they agree); in one statement
-  const { data, error } = await supabase.from("matches").update(update).eq("id", matchId).eq("tournament_id", tournamentId).select("id");
+  // the real moment a match is finished is recorded once (a later correction keeps it); needs migration 0017
+  const finishing = intent === "finish" && match!.status !== "done";
+  let { data, error } = await supabase.from("matches").update(finishing ? { ...update, finished_at: new Date().toISOString() } : update).eq("id", matchId).eq("tournament_id", tournamentId).select("id");
+  if (finishing && (error?.code === "42703" || error?.code === "PGRST204")) {
+    ({ data, error } = await supabase.from("matches").update(update).eq("id", matchId).eq("tournament_id", tournamentId).select("id"));
+  }
   if (error?.code === UNDEFINED_COLUMN) fail(tournamentId, "needMigration", matchId);
   if (error || !data || data.length !== 1) fail(tournamentId, "generic", matchId);
 
   revalidatePath(base(tournamentId));
+  revalidatePath(`/organizer/${tournamentId}/schedule`);
   revalidatePath(`/t/${tournament!.slug}`);
-  redirect(`${base(tournamentId)}?saved=${matchId}#match-${matchId}`);
+  redirect(fromSchedule ? `/organizer/${tournamentId}/schedule#match-${matchId}` : `${base(tournamentId)}?saved=${matchId}#match-${matchId}`);
 }

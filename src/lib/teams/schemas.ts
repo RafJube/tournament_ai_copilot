@@ -19,7 +19,7 @@ export const reviewSchema = z.object({
 });
 
 // Maps a PostgreSQL / trigger error from the teams table to a UI message key.
-export type TeamErrorKey = "nameTaken" | "closed" | "full" | "started" | "notRunning" | "forfeitInvalid" | "needMigration" | "generic";
+export type TeamErrorKey = "nameTaken" | "closed" | "full" | "started" | "notRunning" | "forfeitInvalid" | "needMigration" | "noField" | "noRoom" | "conflict" | "generic";
 export function teamErrorKey(error: { code?: string; message?: string }): TeamErrorKey {
   if (error.code === "23505") return "nameTaken";
   if (error.message?.includes("registration_closed")) return "closed";

@@ -14,3 +14,4 @@ export * from "./standings";
 export * from "./sportDefinition";
 export * from "./scoreEntry";
 export * from "./overallRanking";
+export * from "./startRules";
