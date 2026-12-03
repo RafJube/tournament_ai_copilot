@@ -45,6 +45,8 @@ export async function signup(_prev: AuthFormState, formData: FormData): Promise<
   });
   if (!parsed.success) return { error: t.auth.invalidInput };
 
+  // where to go after signup (e.g. "create a tournament"); validated against open redirects
+  const next = safeNextPath(String(formData.get("next") ?? ""));
   const origin = (await headers()).get("origin");
   const supabase = await createClient();
   const { data, error } = await supabase.auth.signUp({
@@ -52,14 +54,14 @@ export async function signup(_prev: AuthFormState, formData: FormData): Promise<
     password: parsed.data.password,
     options: {
       data: { display_name: parsed.data.displayName },
-      ...(origin ? { emailRedirectTo: `${origin}/auth/callback` } : {}),
+      ...(origin ? { emailRedirectTo: `${origin}/auth/callback?next=${encodeURIComponent(next)}` } : {}),
     },
   });
   if (error) return { error: t.auth.signupFailed };
 
   // With e-mail confirmation enabled there is no session yet.
   if (!data.session) return { message: t.auth.checkEmail };
-  redirect("/dashboard");
+  redirect(next);
 }
 
 export async function logout() {

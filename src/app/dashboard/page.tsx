@@ -4,6 +4,7 @@ import { logout } from "@/app/auth/actions";
 import { Button } from "@/components/ui/button";
 import { requireUser } from "@/lib/auth/guards";
 import { getI18n } from "@/lib/i18n/server";
+import { groupTournamentRoles } from "@/lib/organizer/roles";
 import { createClient } from "@/lib/supabase/server";
 
 export default function DashboardPage({ searchParams }: PageProps<"/dashboard">) {
@@ -34,7 +35,12 @@ async function DashboardContent({ searchParams }: { searchParams: PageProps<"/da
     : { data: null };
 
   const one = <T,>(v: T | T[] | null | undefined): T | undefined => (Array.isArray(v) ? v[0] : (v ?? undefined));
-  const organizerOf = (memberships ?? []).filter((m) => m.role === "organizer");
+  // every tournament the user belongs to, with the role(s) held there; admins see all tournaments (RLS)
+  const mine = groupTournamentRoles(memberships ?? []);
+  const rolesById = new Map(mine.map((m) => [m.id, m.roles]));
+  const tournaments = allTournaments
+    ? allTournaments.map((item) => ({ ...item, roles: rolesById.get(item.id) ?? [] }))
+    : mine;
 
   return (
     <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-6 px-4 py-8">
@@ -58,6 +64,17 @@ async function DashboardContent({ searchParams }: { searchParams: PageProps<"/da
           {t.teams.sent}
         </p>
       ) : null}
+
+      <div className="flex flex-wrap gap-2">
+        <Button nativeButton={false} render={<Link href="/organizer/new" />}>
+          {t.dashboard.createTournament}
+        </Button>
+        {profile?.is_platform_admin ? (
+          <Button variant="outline" nativeButton={false} render={<Link href="/admin/sports" />}>
+            {t.dashboard.manageSports}
+          </Button>
+        ) : null}
+      </div>
 
       <section className="flex flex-col gap-3">
         <h2 className="font-medium">{t.teams.myTeams}</h2>
@@ -87,18 +104,27 @@ async function DashboardContent({ searchParams }: { searchParams: PageProps<"/da
         )}
       </section>
 
-      {organizerOf.length > 0 || allTournaments ? (
+      {tournaments.length > 0 ? (
         <section className="flex flex-col gap-3">
           <h2 className="font-medium">{allTournaments ? t.organizer.allTournaments : t.dashboard.myTournaments}</h2>
           <ul className="flex flex-col gap-2">
-            {(allTournaments ?? organizerOf.map((m) => one(m.tournaments)).filter(Boolean)).map((item) => (
-              <li key={item!.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
-                <Link href={`/t/${item!.slug}`} className="font-medium underline-offset-4 hover:underline">
-                  {item!.name}
-                </Link>
-                <Button size="sm" variant="outline" nativeButton={false} render={<Link href={`/organizer/${item!.id}/teams`} />}>
-                  {t.organizer.manageTeams}
-                </Button>
+            {tournaments.map((item) => (
+              <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link href={`/t/${item.slug}`} className="font-medium underline-offset-4 hover:underline">
+                    {item.name}
+                  </Link>
+                  {item.roles.map((role) => (
+                    <span key={role} className="rounded-full border px-2 py-0.5 text-xs">
+                      {t.dashboard.roles[role]}
+                    </span>
+                  ))}
+                </div>
+                {allTournaments || item.roles.includes("organizer") ? (
+                  <Button size="sm" variant="outline" nativeButton={false} render={<Link href={`/organizer/${item.id}/teams`} />}>
+                    {t.organizer.manageTeams}
+                  </Button>
+                ) : null}
               </li>
             ))}
           </ul>

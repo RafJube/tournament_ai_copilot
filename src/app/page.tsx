@@ -19,6 +19,9 @@ export default async function HomePage() {
           <Button variant="outline" nativeButton={false} render={<Link href="/signup" />}>
             {t.auth.signupTitle}
           </Button>
+          <Button variant="outline" nativeButton={false} render={<Link href="/organizer/new" />}>
+            {t.home.organize}
+          </Button>
         </div>
       </section>
 

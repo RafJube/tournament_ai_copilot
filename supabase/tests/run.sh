@@ -16,6 +16,7 @@ PSQL+=(-d app)
 "${PSQL[@]}" -f tests/stub_supabase.sql
 for f in migrations/*.sql; do echo "migration: $f"; "${PSQL[@]}" -f "$f"; done
 "${PSQL[@]}" -f seed_accounts.sql
+"${PSQL[@]}" -f seed_disciplines.sql
 "${PSQL[@]}" -f seed_tournament.sql
 # the tournament seed must be re-runnable (it replaces the demo tournament)
 "${PSQL[@]}" -f seed_tournament.sql

@@ -34,5 +34,5 @@ Codes : `200`, `400` (slug ou paramètre invalide), `401` (clé absente ou incor
 ## Exemple
 ```bash
 curl -H "Authorization: Bearer $N8N_API_KEY" \
-  "https://<votre-domaine>/api/n8n/tournaments/le-hackathon-du-filet/schedule?team=ace&lang=fr"
+  "https://tournament-ai-copilot.vercel.app/api/n8n/tournaments/le-hackathon-du-filet/schedule?team=ace&lang=fr"
 ```

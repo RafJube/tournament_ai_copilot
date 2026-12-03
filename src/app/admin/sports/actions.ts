@@ -1,0 +1,71 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { validateSportRules } from "@/domain/sportLimits";
+import { requireAdmin } from "@/lib/auth/guards";
+import { createClient } from "@/lib/supabase/server";
+import {
+  createSportSchema,
+  sportDbErrorKey,
+  sportParseErrorKey,
+  updateSportSchema,
+  type SportErrorKey,
+} from "@/lib/sports/schemas";
+
+const BASE = "/admin/sports";
+const field = (formData: FormData, key: string) => formData.get(key) ?? undefined;
+const fail = (key: SportErrorKey, sportId?: string): never =>
+  redirect(`${BASE}?error=${key}${sportId ? `&sport=${sportId}` : ""}`);
+
+// Platform admin only: requireAdmin() re-checks the role on the server, RLS (disciplines_admin_write) has the last word.
+export async function createSport(formData: FormData) {
+  await requireAdmin();
+  const parsed = createSportSchema.safeParse({
+    slug: field(formData, "slug"),
+    name: field(formData, "name"),
+    defaultRules: field(formData, "defaultRules"),
+    ruleLimits: field(formData, "ruleLimits"),
+  });
+  if (!parsed.success) fail(sportParseErrorKey(parsed.error));
+  const input = parsed.data!;
+
+  const check = validateSportRules(input.defaultRules, input.ruleLimits);
+  if (!check.ok) fail(check.issue === "defaults_invalid" ? "defaultsInvalid" : check.issue === "limits_invalid" ? "limitsInvalid" : "outOfLimits");
+
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from("disciplines")
+    .insert({ slug: input.slug, name: input.name, default_rules: input.defaultRules, rule_limits: input.ruleLimits });
+  if (error) fail(sportDbErrorKey(error));
+
+  revalidatePath(BASE);
+  redirect(`${BASE}?saved=1`);
+}
+
+export async function updateSport(formData: FormData) {
+  await requireAdmin();
+  const parsed = updateSportSchema.safeParse({
+    id: field(formData, "id"),
+    name: field(formData, "name"),
+    defaultRules: field(formData, "defaultRules"),
+    ruleLimits: field(formData, "ruleLimits"),
+  });
+  if (!parsed.success) fail(sportParseErrorKey(parsed.error), typeof formData.get("id") === "string" ? String(formData.get("id")) : undefined);
+  const input = parsed.data!;
+
+  const check = validateSportRules(input.defaultRules, input.ruleLimits);
+  if (!check.ok) fail(check.issue === "defaults_invalid" ? "defaultsInvalid" : check.issue === "limits_invalid" ? "limitsInvalid" : "outOfLimits", input.id);
+
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("disciplines")
+    .update({ name: input.name, default_rules: input.defaultRules, rule_limits: input.ruleLimits })
+    .eq("id", input.id)
+    .select("id");
+  if (error) fail(sportDbErrorKey(error), input.id);
+  if (!data || data.length !== 1) fail("generic", input.id);
+
+  revalidatePath(BASE);
+  redirect(`${BASE}?saved=${input.id}`);
+}
