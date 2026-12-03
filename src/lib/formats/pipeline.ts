@@ -68,9 +68,16 @@ export type WebhookConfig = { url: string | undefined; secret: string | undefine
 
 const MIN_SECRET_LENGTH = 32;
 
+// Which setting is wrong (names only, never values): lets an admin fix the configuration without guessing.
+export function webhookConfigIssue(config: Pick<WebhookConfig, "url" | "secret">): "url" | "secret" | null {
+  if (!config.url) return "url";
+  if (typeof config.secret !== "string" || config.secret.length < MIN_SECRET_LENGTH) return "secret";
+  return null;
+}
+
 // Checked BEFORE a request row is created, so a missing configuration never costs an attempt of the daily quota.
 export function isWebhookConfigured(config: Pick<WebhookConfig, "url" | "secret">): boolean {
-  return Boolean(config.url) && typeof config.secret === "string" && config.secret.length >= MIN_SECRET_LENGTH;
+  return webhookConfigIssue(config) === null;
 }
 
 // Fail closed: without a URL and a strong secret nothing is sent. The secret travels only in a header.

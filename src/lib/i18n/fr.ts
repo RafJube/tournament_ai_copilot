@@ -3,7 +3,7 @@
 export const fr = {
   appName: "Tournament AI Copilot",
   tagline: "Moins de gestion, plus de sport.",
-  nav: { mySpace: "Mon espace", home: "Accueil" },
+  nav: { mySpace: "Mon espace", home: "Accueil", admin: "Administrateur", signedInAs: "Connecté en tant que" },
   settings: {
     language: "Langue",
     theme: "Thème",
@@ -146,6 +146,8 @@ export const fr = {
         stale: "Le tournoi a changé depuis cette proposition : générez-en de nouvelles.",
         generic: "Une erreur est survenue. Réessayez.",
       },
+      configUrl: "Variable N8N_FORMAT_WEBHOOK_URL absente ou vide sur le serveur (vérifiez l'environnement du déploiement, puis redéployez).",
+      configSecret: "Variable N8N_WEBHOOK_SECRET absente ou de moins de 32 caractères sur le serveur (vérifiez l'environnement du déploiement, puis redéployez).",
       generated: "Propositions générées.",
       appliedOk: "Format appliqué aux règles du tournoi.",
     },

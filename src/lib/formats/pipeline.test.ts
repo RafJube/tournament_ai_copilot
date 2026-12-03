@@ -7,6 +7,7 @@ import {
   insertErrorKey,
   isWebhookConfigured,
   mergeProposalIntoRules,
+  webhookConfigIssue,
   parseLimits,
   storedResultSchema,
   webhookErrorKey,
@@ -97,6 +98,18 @@ describe("isWebhookConfigured", () => {
     expect(isWebhookConfigured({ url: undefined, secret: SECRET })).toBe(false);
     expect(isWebhookConfigured({ url: "https://n8n.test/x", secret: "s".repeat(31) })).toBe(false);
     expect(isWebhookConfigured({ url: "https://n8n.test/x", secret: undefined })).toBe(false);
+  });
+});
+
+describe("webhookConfigIssue", () => {
+  it("names the missing setting, never its value", () => {
+    expect(webhookConfigIssue({ url: "https://n8n.test/x", secret: SECRET })).toBeNull();
+    expect(webhookConfigIssue({ url: undefined, secret: SECRET })).toBe("url");
+    expect(webhookConfigIssue({ url: "", secret: SECRET })).toBe("url");
+    expect(webhookConfigIssue({ url: "https://n8n.test/x", secret: undefined })).toBe("secret");
+    expect(webhookConfigIssue({ url: "https://n8n.test/x", secret: "s".repeat(31) })).toBe("secret");
+    // both missing: the URL is reported first, the secret next time
+    expect(webhookConfigIssue({ url: undefined, secret: undefined })).toBe("url");
   });
 });
 

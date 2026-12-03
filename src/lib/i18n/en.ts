@@ -3,7 +3,7 @@ import type { Messages } from "./fr";
 export const en: Messages = {
   appName: "Tournament AI Copilot",
   tagline: "Less admin, more sport.",
-  nav: { mySpace: "My account", home: "Home" },
+  nav: { mySpace: "My account", home: "Home", admin: "Administrator", signedInAs: "Signed in as" },
   settings: {
     language: "Language",
     theme: "Theme",
@@ -146,6 +146,8 @@ export const en: Messages = {
         stale: "The tournament changed since this proposal: generate new ones.",
         generic: "Something went wrong. Please try again.",
       },
+      configUrl: "Variable N8N_FORMAT_WEBHOOK_URL missing or empty on the server (check the deployment environment, then redeploy).",
+      configSecret: "Variable N8N_WEBHOOK_SECRET missing or shorter than 32 characters on the server (check the deployment environment, then redeploy).",
       generated: "Proposals generated.",
       appliedOk: "Format applied to the tournament rules.",
     },

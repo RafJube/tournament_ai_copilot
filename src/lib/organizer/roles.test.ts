@@ -25,3 +25,18 @@ describe("groupTournamentRoles", () => {
     expect(groupTournamentRoles([])).toEqual([]);
   });
 });
+
+import { summarizeFunctions } from "./roles";
+
+describe("summarizeFunctions", () => {
+  it("lists the platform role first, then tournament roles, each once", () => {
+    expect(summarizeFunctions({ isAdmin: true, roles: ["team_manager", "organizer", "organizer"] })).toEqual(["admin", "organizer", "team_manager"]);
+    expect(summarizeFunctions({ isAdmin: false, roles: ["team_manager", "organizer"] })).toEqual(["organizer", "team_manager"]);
+  });
+  it("handles a single function, none, and unknown roles", () => {
+    expect(summarizeFunctions({ isAdmin: true, roles: [] })).toEqual(["admin"]);
+    expect(summarizeFunctions({ isAdmin: false, roles: ["team_manager"] })).toEqual(["team_manager"]);
+    expect(summarizeFunctions({ isAdmin: false, roles: [] })).toEqual([]);
+    expect(summarizeFunctions({ isAdmin: false, roles: ["superuser", ""] })).toEqual([]);
+  });
+});

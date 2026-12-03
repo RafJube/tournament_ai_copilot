@@ -11,9 +11,9 @@ import {
   callFormatWebhook,
   constraintsFrom,
   insertErrorKey,
-  isWebhookConfigured,
   mergeProposalIntoRules,
   storedResultSchema,
+  webhookConfigIssue,
   webhookErrorKey,
   type FormatErrorKey,
 } from "@/lib/formats/pipeline";
@@ -67,7 +67,8 @@ export async function generateProposals(formData: FormData) {
 
   const webhook = { url: process.env.N8N_FORMAT_WEBHOOK_URL, secret: process.env.N8N_WEBHOOK_SECRET };
   // not configured: stop here, without consuming an attempt of the daily quota
-  if (!isWebhookConfigured(webhook)) return fail("notConfigured");
+  const issue = webhookConfigIssue(webhook);
+  if (issue) return redirect(`${base}?error=notConfigured&detail=${issue}`);
 
   // The row is created BEFORE calling the model: every call counts for the daily quota (enforced by the database).
   const { data: row, error: insertError } = await supabase.from("format_proposal_requests").insert({ tournament_id: tournamentId }).select("id").single();

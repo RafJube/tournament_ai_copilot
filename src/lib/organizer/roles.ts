@@ -20,3 +20,14 @@ export function groupTournamentRoles(rows: MembershipRow[]): TournamentWithRoles
   }
   return [...byId.values()].map((entry) => ({ ...entry, roles: ORDER.filter((r) => entry.roles.includes(r)) }));
 }
+
+export type UserFunction = "admin" | TournamentRole;
+const FUNCTION_ORDER: UserFunction[] = ["admin", "organizer", "team_manager"];
+
+// The functions shown next to the user's name in the header: the platform role first, then every tournament role
+// held in at least one tournament (each listed once). Unknown roles are ignored.
+export function summarizeFunctions(input: { isAdmin: boolean; roles: readonly string[] }): UserFunction[] {
+  const held = new Set<string>(input.roles.filter(isRole));
+  if (input.isAdmin) held.add("admin");
+  return FUNCTION_ORDER.filter((f) => held.has(f));
+}

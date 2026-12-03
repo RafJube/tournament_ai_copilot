@@ -166,3 +166,9 @@ Décidé avec le produit : **le format souhaité par l'organisateur (description
 - Limites : choisir un format ne recalcule ni poules ni planning ; pas de durée maximale saisie (durée estimée seulement) ; round-robin par poules uniquement ; qualité réelle des propositions non observée.
 - Tests : 199 unitaires, SQL T9 (+ mutations : quota et lecture ouverte détectés), `scripts/test-wf05.mjs` (26 vérifications du code des nœuds, entrées hostiles comprises).
 - À faire côté utilisateur : migration 0008 ; WF05 importé, credentials, activé ; `N8N_FORMAT_WEBHOOK_URL` et `N8N_WEBHOOK_SECRET` dans `.env.local` et Vercel.
+
+## En-tête : utilisateur connecté et sa fonction
+- L'en-tête (`SiteHeader`) affiche, quand quelqu'un est connecté, son **nom affiché** et ses **fonctions** : Administrateur (rôle de plateforme), puis Organisateur et/ou Responsable d'équipe s'il l'est dans au moins un tournoi (chacune une fois). Logique pure `summarizeFunctions` (`src/lib/organizer/roles.ts`, testée). Visiteur anonyme : rien de changé.
+- **Affichage seulement** : aucun contrôle d'accès ne s'appuie sur l'en-tête (pages, actions serveur et RLS revérifient). La session est lue avec `getClaims()` (vérification locale du jeton, sans appel réseau à Auth à chaque page) ; deux petites requêtes (profil, rôles) sont ajoutées à chaque page connectée.
+- « Nom complet » = le **nom affiché** saisi à l'inscription : l'application ne stocke ni prénom ni nom séparés, et il n'existe pas d'écran de modification du profil. Fonction = rôle(s) réel(s) ; il n'y a pas de titre libre (« Directeur sportif »…).
+- Testé dans le navigateur (compte administrateur) en ordinateur et en mobile (deux lignes, sans débordement) ; visiteur anonyme vérifié. Non vérifié : anglais, compte multi-rôles.

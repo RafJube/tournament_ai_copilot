@@ -105,6 +105,10 @@ async function Content({
       {errorKey ? (
         <p role="alert" className="text-sm text-destructive">{f.errors[errorKey]}</p>
       ) : null}
+      {/* the platform admin is told which setting is missing (names only, never values) */}
+      {errorKey === "notConfigured" && isAdmin === true && (query.detail === "url" || query.detail === "secret") ? (
+        <p className="text-sm text-muted-foreground">{query.detail === "url" ? f.configUrl : f.configSecret}</p>
+      ) : null}
 
       <section className="flex flex-col gap-2 rounded-lg border p-4">
         <h2 className="font-medium">{f.wish}</h2>
