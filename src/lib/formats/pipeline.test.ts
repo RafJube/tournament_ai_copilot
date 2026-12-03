@@ -87,7 +87,17 @@ describe("callFormatWebhook", () => {
     ["network error", () => vi.fn(async () => { throw new TypeError("fetch failed"); }) as unknown as typeof fetch, "unreachable"],
   ])("reports %s", async (_label, makeFetch, reason) => {
     const r = await callFormatWebhook(request, { url: "https://n8n.test/x", secret: SECRET, fetchImpl: makeFetch() });
-    expect(r).toEqual({ ok: false, reason });
+    expect(r).toMatchObject({ ok: false, reason });
+  });
+
+  it("says which field of the answer was refused, without echoing its content", async () => {
+    const bad = { ...goodBody, proposals: [{ ...goodBody.proposals[0], rules: { format: "SECRET-LOOKING-VALUE" } }] };
+    const r = await callFormatWebhook(request, { url: "https://n8n.test/x", secret: SECRET, fetchImpl: okFetch(bad) });
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.detail).toContain("proposals.0.rules");
+    expect(r.detail).not.toContain("SECRET-LOOKING-VALUE");
+    expect((r.detail ?? "").length).toBeLessThanOrEqual(300);
   });
 });
 

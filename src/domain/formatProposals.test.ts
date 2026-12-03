@@ -56,9 +56,22 @@ describe("aiResponseSchema", () => {
     expect(aiResponseSchema.safeParse({ ...good, proposals: Array(4).fill(good.proposals[0]) }).success).toBe(false);
   });
   it("rejects a malformed answer and oversized text", () => {
-    expect(aiResponseSchema.safeParse({ proposals: good.proposals }).success).toBe(false);
+    // the proposals are what matters: without them there is nothing to show (the interpretation alone is not enough)
+    expect(aiResponseSchema.safeParse({ interpreted: good.interpreted }).success).toBe(false);
     expect(aiResponseSchema.safeParse({ ...good, proposals: [proposal({}, { title: "x".repeat(81) })] }).success).toBe(false);
     expect(aiResponseSchema.safeParse({ ...good, proposals: [proposal({}, { wish_fit: "perfect" as never })] }).success).toBe(false);
+  });
+  it("tolerates an omitted interpretation or an omitted part of it (informational only)", () => {
+    const p = [proposal({ pool_count: 2 })];
+    expect(aiResponseSchema.parse({ proposals: p }).interpreted).toEqual({ rules: {}, notes: [] });
+    expect(aiResponseSchema.parse({ interpreted: { notes: ["ok"] }, proposals: p }).interpreted).toEqual({ rules: {}, notes: ["ok"] });
+    expect(aiResponseSchema.parse({ interpreted: {}, proposals: p }).interpreted).toEqual({ rules: {}, notes: [] });
+  });
+  it("still refuses an interpretation with unknown keys or invalid values", () => {
+    const p = [proposal({ pool_count: 2 })];
+    expect(aiResponseSchema.safeParse({ interpreted: { rules: { format: "knockout" } }, proposals: p }).success).toBe(false);
+    expect(aiResponseSchema.safeParse({ interpreted: { rules: { pool_count: "2" } }, proposals: p }).success).toBe(false);
+    expect(aiResponseSchema.safeParse({ interpreted: "text", proposals: p }).success).toBe(false);
   });
   it("defaults deviations to an empty list", () => {
     const r = aiResponseSchema.parse({ interpreted: { rules: {} }, proposals: [{ title: "T", summary: "S", rules: {}, wish_fit: "full" }] });

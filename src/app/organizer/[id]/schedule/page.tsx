@@ -8,6 +8,7 @@ import { requireTournamentRole } from "@/lib/auth/guards";
 import { formatTime } from "@/lib/format";
 import { getI18n } from "@/lib/i18n/server";
 import { loadPlanning, toDomainMatch } from "@/lib/organizer/load";
+import { FormatSyncNotice } from "@/components/organizer/format-sync";
 import { toVenueDateTimeInput } from "@/lib/time";
 import { clearScheduleAction, generateScheduleAction, setMatchCancelledAction, updateMatchAction } from "./actions";
 
@@ -32,7 +33,8 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
 
   const query = await searchParams;
   const errorKey = (Object.keys(t.planning.errors) as (keyof typeof t.planning.errors)[]).find((k) => k === query.error);
-  const { tournament, pools, teams, fields, matches } = await loadPlanning(id);
+  const planning = await loadPlanning(id);
+  const { tournament, pools, teams, fields, matches } = planning;
   if (!tournament) notFound();
 
   const teamName = new Map(teams.map((x) => [x.id, x.name]));
@@ -56,6 +58,7 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
         <h1 className="text-xl font-semibold">{t.planning.schedule.title}</h1>
         <p className="text-sm text-muted-foreground">{tournament.name}</p>
       </header>
+      <FormatSyncNotice tournamentId={id} planning={planning} />
 
       {errorKey ? (
         <p role="alert" className="rounded-lg border border-destructive/50 p-3 text-sm text-destructive">{t.planning.errors[errorKey]}</p>

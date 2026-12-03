@@ -3,10 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { assignPools, MAX_POOLS, poolLetter } from "@/domain";
+import { MAX_POOLS } from "@/domain";
 import { requireTournamentRole } from "@/lib/auth/guards";
 import { getI18n } from "@/lib/i18n/server";
 import { loadPlanning } from "@/lib/organizer/load";
+import { rebuildPools } from "@/lib/organizer/planning";
 
 const base = (id: string) => `/organizer/${id}/pools`;
 const done = (id: string): never => {
@@ -41,32 +42,8 @@ export async function generatePools(formData: FormData) {
   await requireTournamentRole(tournamentId, "organizer");
 
   const { t } = await getI18n();
-  const { supabase, tournament, teams, matches } = await loadPlanning(tournamentId);
-  if (!tournament) redirect("/dashboard");
-  if (matches.length > 0) fail(tournamentId, "matchesExist");
-
-  const raw = (tournament.rules as Record<string, unknown> | null)?.pool_count;
-  const poolCount = typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= MAX_POOLS ? raw : 1;
-  const accepted = teams.filter((team) => team.status === "accepted").map((team) => team.id);
-
-  // old pools go away (teams.pool_id is set to null by the foreign key), then new ones are created
-  const removed = await supabase.from("pools").delete().eq("tournament_id", tournamentId);
-  if (removed.error) fail(tournamentId, "generic");
-
-  const created = await supabase
-    .from("pools")
-    .insert(Array.from({ length: poolCount }, (_, i) => ({ tournament_id: tournamentId, name: `${t.planning.poolPrefix} ${poolLetter(i)}`, position: i + 1 })))
-    .select("id, position")
-    .order("position");
-  if (created.error || !created.data) fail(tournamentId, "generic");
-
-  const split = assignPools(accepted, poolCount);
-  for (const [index, teamIds] of split.entries()) {
-    if (teamIds.length === 0) continue;
-    const poolId = created.data![index].id;
-    const { error } = await supabase.from("teams").update({ pool_id: poolId }).in("id", teamIds).eq("tournament_id", tournamentId);
-    if (error) fail(tournamentId, "generic");
-  }
+  const failure = await rebuildPools(tournamentId, t.planning.poolPrefix);
+  if (failure) fail(tournamentId, failure);
   done(tournamentId);
 }
 

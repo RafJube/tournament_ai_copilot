@@ -6,3 +6,4 @@ export * from "./schedule";
 export * from "./conflicts";
 export * from "./sportLimits";
 export * from "./formatProposals";
+export * from "./formatSync";

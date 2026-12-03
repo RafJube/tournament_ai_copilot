@@ -62,7 +62,17 @@ export function constraintsFrom(request: ProposalRequest): ProposalConstraints {
 // ---- calling the n8n webhook ---------------------------------------------------------------------------------
 
 export type WebhookFailure = "not_configured" | "unreachable" | "bad_status" | "invalid_output" | "invalid_response";
-export type WebhookResult = { ok: true; data: AiResponse } | { ok: false; reason: WebhookFailure };
+// `detail` (failures only) says which part of the answer was refused: field paths and error kinds, never the
+// full content and never a secret. It is only shown to the platform admin.
+export type WebhookResult = { ok: true; data: AiResponse } | { ok: false; reason: WebhookFailure; detail?: string };
+
+export function describeIssues(error: { issues: readonly { path: PropertyKey[]; message: string }[] }): string {
+  return error.issues
+    .slice(0, 3)
+    .map((issue) => `${issue.path.map(String).join(".") || "(root)"}: ${issue.message}`)
+    .join(" ; ")
+    .slice(0, 300);
+}
 
 export type WebhookConfig = { url: string | undefined; secret: string | undefined; timeoutMs?: number; fetchImpl?: typeof fetch };
 
@@ -102,13 +112,13 @@ export async function callFormatWebhook(request: ProposalRequest, config: Webhoo
   try {
     body = await response.json();
   } catch {
-    return { ok: false, reason: "invalid_response" };
+    return { ok: false, reason: "invalid_response", detail: "answer is not JSON" };
   }
   if (typeof body === "object" && body !== null && (body as Record<string, unknown>).error === "invalid_output") {
-    return { ok: false, reason: "invalid_output" };
+    return { ok: false, reason: "invalid_output", detail: "the workflow could not read the model output as JSON" };
   }
   const parsed = aiResponseSchema.safeParse(body);
-  return parsed.success ? { ok: true, data: parsed.data } : { ok: false, reason: "invalid_response" };
+  return parsed.success ? { ok: true, data: parsed.data } : { ok: false, reason: "invalid_response", detail: describeIssues(parsed.error) };
 }
 
 // ---- validated result stored in the database and shown to the organizer ---------------------------------------
@@ -177,8 +187,8 @@ export function mergeProposalIntoRules(currentRules: unknown, overrides: Proposa
   return merged;
 }
 
-export type FormatErrorKey = "notDraft" | "noCapacity" | "noFields" | "quota" | "notConfigured" | "unreachable" | "badOutput" | "noValid" | "stale" | "generic";
-export const FORMAT_ERROR_KEYS: FormatErrorKey[] = ["notDraft", "noCapacity", "noFields", "quota", "notConfigured", "unreachable", "badOutput", "noValid", "stale", "generic"];
+export type FormatErrorKey = "notDraft" | "noCapacity" | "noFields" | "quota" | "notConfigured" | "unreachable" | "badOutput" | "noValid" | "stale" | "confirm" | "locked" | "rulesInvalid" | "nothingToPlan" | "conflict" | "generic";
+export const FORMAT_ERROR_KEYS: FormatErrorKey[] = ["notDraft", "noCapacity", "noFields", "quota", "notConfigured", "unreachable", "badOutput", "noValid", "stale", "confirm", "locked", "rulesInvalid", "nothingToPlan", "conflict", "generic"];
 
 export function webhookErrorKey(reason: WebhookFailure): FormatErrorKey {
   switch (reason) {

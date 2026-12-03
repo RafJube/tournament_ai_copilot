@@ -18,6 +18,7 @@ import {
   type FormatErrorKey,
 } from "@/lib/formats/pipeline";
 import { getI18n } from "@/lib/i18n/server";
+import { checkApplyFormat, rebuildPools, rebuildSchedule } from "@/lib/organizer/planning";
 import { createClient } from "@/lib/supabase/server";
 import { canEditTournament } from "@/lib/tournaments/schemas";
 
@@ -77,7 +78,8 @@ export async function generateProposals(formData: FormData) {
   const result = await callFormatWebhook(request, webhook);
   if (!result.ok) {
     await supabase.from("format_proposal_requests").update({ status: "failed" }).eq("id", row.id);
-    return fail(webhookErrorKey(result.reason));
+    const why = result.detail ? `&why=${encodeURIComponent(result.detail)}` : "";
+    return redirect(`${base}?error=${webhookErrorKey(result.reason)}${why}`);
   }
 
   const stored = buildStoredResult(result.data, request);
@@ -142,4 +144,42 @@ export async function chooseProposal(formData: FormData) {
 
   revalidatePath(base);
   redirect(`${base}?chosen=1`);
+}
+
+const applySchema = z.object({ tournamentId: z.guid(), confirm: z.preprocess((value) => value === "yes", z.boolean()) });
+
+// Step 3: put the chosen format into the pools and the schedule, in one guided action.
+// Nothing is deleted before every check has passed; replacing existing pools or matches needs an explicit
+// confirmation (checked here, not only on the screen). A match in progress or finished blocks the operation.
+export async function applyFormat(formData: FormData) {
+  const parsed = applySchema.safeParse({ tournamentId: formData.get("tournamentId") ?? undefined, confirm: formData.get("confirm") ?? undefined });
+  if (!parsed.success) redirect("/dashboard");
+  const { tournamentId, confirm } = parsed.data;
+  const base = `/organizer/${tournamentId}/format`;
+  const fail = (key: FormatErrorKey): never => redirect(`${base}?error=${key}`);
+  await requireTournamentRole(tournamentId, "organizer");
+
+  const supabase = await createClient();
+  const context = await loadContext(supabase, tournamentId);
+  if (!context) redirect("/dashboard");
+  if (!canEditTournament(context.tournament.status, context.isAdmin)) fail("notDraft");
+
+  const check = await checkApplyFormat(tournamentId);
+  if (!check.ok) return fail(check.failure === "matchesExist" || check.failure === "noPools" ? "generic" : check.failure);
+  if (check.hasExisting && !confirm) return fail("confirm");
+
+  const { t } = await getI18n();
+  if (check.existingMatches > 0) {
+    const removed = await supabase.from("matches").delete().eq("tournament_id", tournamentId);
+    if (removed.error) return fail("generic");
+  }
+  const poolsFailure = await rebuildPools(tournamentId, t.planning.poolPrefix, { poolCount: check.poolCount });
+  if (poolsFailure) return fail(poolsFailure === "matchesExist" || poolsFailure === "noPools" ? "generic" : poolsFailure);
+  const scheduleFailure = await rebuildSchedule(tournamentId);
+  if (scheduleFailure) return fail(scheduleFailure === "matchesExist" || scheduleFailure === "noPools" ? "generic" : scheduleFailure);
+
+  revalidatePath(base);
+  revalidatePath(`/organizer/${tournamentId}/pools`);
+  revalidatePath(`/organizer/${tournamentId}/schedule`);
+  redirect(`${base}?planned=1`);
 }

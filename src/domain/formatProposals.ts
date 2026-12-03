@@ -43,14 +43,16 @@ export const proposalSchema = z.object({
 export type Proposal = z.infer<typeof proposalSchema>;
 
 // What the model understood of the organizer's description, shown to the organizer for confirmation.
+// Informational only: an OMITTED part is tolerated (empty), a part with unknown keys or invalid values is still refused,
+// and a missing interpretation never discards proposals that are valid on their own.
 export const interpretationSchema = z.object({
-  rules: proposalRulesSchema,
+  rules: proposalRulesSchema.default({}),
   notes: z.array(text(200)).max(5).default([]),
 });
 
 // Body returned by the n8n workflow. 1 to 3 proposals: invalid ones are dropped by the code, not repaired.
 export const aiResponseSchema = z.object({
-  interpreted: interpretationSchema,
+  interpreted: interpretationSchema.default({ rules: {}, notes: [] }),
   proposals: z.array(proposalSchema).min(1).max(3),
 });
 export type AiResponse = z.infer<typeof aiResponseSchema>;

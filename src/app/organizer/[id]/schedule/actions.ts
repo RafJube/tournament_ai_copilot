@@ -3,9 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { detectConflicts, findConflictsForCandidate, generateSchedule, resolveRules } from "@/domain";
+import { findConflictsForCandidate } from "@/domain";
 import { requireTournamentRole } from "@/lib/auth/guards";
 import { loadPlanning, toDomainMatch } from "@/lib/organizer/load";
+import { rebuildSchedule } from "@/lib/organizer/planning";
 import { parseVenueDateTime } from "@/lib/time";
 
 const base = (id: string) => `/organizer/${id}/schedule`;
@@ -33,42 +34,8 @@ export async function generateScheduleAction(formData: FormData) {
   const { tournamentId } = parsed.data;
   await requireTournamentRole(tournamentId, "organizer");
 
-  const { supabase, tournament, pools, teams, fields, matches } = await loadPlanning(tournamentId);
-  if (!tournament) redirect("/dashboard");
-  if (matches.some((m) => m.status === "in_progress" || m.status === "done")) fail(tournamentId, "locked");
-
-  let rules;
-  try {
-    rules = resolveRules(tournament.disciplineRules, tournament.rules);
-  } catch {
-    return fail(tournamentId, "rulesInvalid");
-  }
-
-  const fieldIds = fields.filter((f) => f.is_available).map((f) => f.id);
-  if (fieldIds.length === 0) fail(tournamentId, "noFields");
-  if (pools.length === 0) fail(tournamentId, "noPools");
-
-  const accepted = teams.filter((team) => team.status === "accepted");
-  const planPools = pools
-    .map((p) => ({ poolId: p.id, teamIds: accepted.filter((team) => team.pool_id === p.id).map((team) => team.id) }))
-    .filter((p) => p.teamIds.length >= 2);
-  if (planPools.length === 0) fail(tournamentId, "nothingToPlan");
-
-  const planned = generateSchedule({ pools: planPools, fieldIds, startsAt: new Date(tournament.startsAt), rules });
-
-  // deterministic re-check of the result before anything is written
-  const asMatches = planned.map((p, i) => ({ ...p, id: `new-${i}`, status: "scheduled" as const }));
-  if (detectConflicts(asMatches).length > 0) fail(tournamentId, "conflict");
-
-  const removed = await supabase.from("matches").delete().eq("tournament_id", tournamentId);
-  if (removed.error) fail(tournamentId, "generic");
-  const inserted = await supabase.from("matches").insert(
-    planned.map((p) => ({
-      tournament_id: tournamentId, pool_id: p.poolId, field_id: p.fieldId, team_a: p.teamA, team_b: p.teamB,
-      starts_at: p.startsAt.toISOString(), ends_at: p.endsAt.toISOString(),
-    })),
-  );
-  if (inserted.error) fail(tournamentId, "generic");
+  const failure = await rebuildSchedule(tournamentId);
+  if (failure) fail(tournamentId, failure);
   done(tournamentId, true);
 }
 

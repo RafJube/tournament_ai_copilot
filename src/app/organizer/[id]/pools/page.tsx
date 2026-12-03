@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { requireTournamentRole } from "@/lib/auth/guards";
 import { getI18n } from "@/lib/i18n/server";
 import { loadPlanning } from "@/lib/organizer/load";
+import { FormatSyncNotice } from "@/components/organizer/format-sync";
 import { generatePools, moveTeam, savePoolCount } from "./actions";
 
 export default function PoolsPage({ params, searchParams }: PageProps<"/organizer/[id]/pools">) {
@@ -31,7 +32,8 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
 
   const query = await searchParams;
   const errorKey = (Object.keys(t.planning.errors) as (keyof typeof t.planning.errors)[]).find((k) => k === query.error);
-  const { tournament, pools, teams, matches } = await loadPlanning(id);
+  const planning = await loadPlanning(id);
+  const { tournament, pools, teams, matches } = planning;
   if (!tournament) notFound();
 
   const rawCount = (tournament.rules as Record<string, unknown> | null)?.pool_count;
@@ -46,6 +48,7 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
         <h1 className="text-xl font-semibold">{t.planning.pools.title}</h1>
         <p className="text-sm text-muted-foreground">{tournament.name}</p>
       </header>
+      <FormatSyncNotice tournamentId={id} planning={planning} />
 
       {errorKey ? (
         <p role="alert" className="rounded-lg border border-destructive/50 p-3 text-sm text-destructive">{t.planning.errors[errorKey]}</p>

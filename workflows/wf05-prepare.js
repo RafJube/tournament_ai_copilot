@@ -37,6 +37,7 @@ OUTPUT: answer with ONE JSON object and nothing else (no markdown, no comment).
     { "title": <string>, "summary": <string>, "rules": <rules>, "wish_fit": "full"|"partial"|"alternative", "deviations": [<short strings>] }
   ]
 }
+"interpreted" MUST contain both "rules" (an object, {} when nothing was stated) and "notes" (an array, [] when empty). Every proposal MUST contain all five fields.
 <rules> is an object that may contain ONLY these keys (all optional, integers): "pool_count", "match_duration_minutes", "break_minutes", and "scoring": { "sets_to_win", "points_per_set", "points_to_win" }. Never add any other key.
 
 PRIORITIES (from strongest to weakest):
