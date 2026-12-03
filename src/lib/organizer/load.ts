@@ -20,16 +20,32 @@ export const toDomainMatch = (row: MatchRow): Match => ({
   status: row.status,
 });
 
+const TEAM_COLUMNS = "id, name, pool_id, pool_position, status, created_at";
+const TEAM_COLUMNS_BEFORE_0009 = "id, name, pool_id, status, created_at";
+const UNDEFINED_COLUMN = "42703"; // PostgreSQL: undefined_column (migration 0009 not applied yet)
+
 // One read of everything the planning screens need. Runs as the logged-in user (RLS applies).
+// A failed read THROWS: showing an empty list instead would let the next action (e.g. "create the pools")
+// act on data that looks empty and delete real work. The only tolerated failure is the transitional one
+// where the database does not have `teams.pool_position` yet: teams are read without it.
 export async function loadPlanning(tournamentId: string) {
   const supabase = await createClient();
-  const [tournament, pools, teams, fields, matches] = await Promise.all([
-    supabase.from("tournaments").select("id, name, slug, starts_at, rules, disciplines(default_rules)").eq("id", tournamentId).maybeSingle(),
+  const [tournament, pools, firstTeams, fields, matches] = await Promise.all([
+    supabase.from("tournaments").select("id, name, slug, starts_at, rules, capacity, disciplines(name, default_rules)").eq("id", tournamentId).maybeSingle(),
     supabase.from("pools").select("id, name, position").eq("tournament_id", tournamentId).order("position"),
-    supabase.from("teams").select("id, name, pool_id, status, created_at").eq("tournament_id", tournamentId).order("created_at"),
+    supabase.from("teams").select(TEAM_COLUMNS).eq("tournament_id", tournamentId).order("pool_position", { ascending: true, nullsFirst: false }).order("created_at"),
     supabase.from("fields").select("id, name, is_available").eq("tournament_id", tournamentId).order("name"),
     supabase.from("matches").select("id, pool_id, field_id, team_a, team_b, starts_at, ends_at, status").eq("tournament_id", tournamentId).order("starts_at").order("field_id"),
   ]);
+
+  let teams = firstTeams;
+  if (teams.error?.code === UNDEFINED_COLUMN) {
+    const legacy = await supabase.from("teams").select(TEAM_COLUMNS_BEFORE_0009).eq("tournament_id", tournamentId).order("created_at");
+    teams = legacy as unknown as typeof teams;
+  }
+  for (const [name, result] of [["tournaments", tournament], ["pools", pools], ["teams", teams], ["fields", fields], ["matches", matches]] as const) {
+    if (result.error) throw new Error(`loadPlanning: reading ${name} failed (${result.error.code ?? "?"}: ${result.error.message})`);
+  }
 
   const discipline = Array.isArray(tournament.data?.disciplines) ? tournament.data?.disciplines[0] : tournament.data?.disciplines;
   return {
@@ -37,10 +53,11 @@ export async function loadPlanning(tournamentId: string) {
     tournament: tournament.data
       ? { id: tournament.data.id as string, name: tournament.data.name as string, slug: tournament.data.slug as string,
           startsAt: tournament.data.starts_at as string, rules: tournament.data.rules as unknown,
-          disciplineRules: (discipline?.default_rules ?? {}) as unknown }
+          disciplineRules: (discipline?.default_rules ?? {}) as unknown,
+          sportName: (discipline?.name ?? "") as string, capacity: (tournament.data.capacity ?? null) as number | null }
       : null,
     pools: (pools.data ?? []) as { id: string; name: string; position: number }[],
-    teams: (teams.data ?? []) as { id: string; name: string; pool_id: string | null; status: string; created_at: string }[],
+    teams: (teams.data ?? []) as { id: string; name: string; pool_id: string | null; pool_position: number | null; status: string; created_at: string }[],
     fields: (fields.data ?? []) as { id: string; name: string; is_available: boolean }[],
     matches: (matches.data ?? []) as MatchRow[],
   };

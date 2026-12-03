@@ -90,6 +90,17 @@ describe("callFormatWebhook", () => {
     expect(r).toMatchObject({ ok: false, reason });
   });
 
+  it("tells when the model omitted its interpretation, so the screen does not claim that nothing was understood", async () => {
+    const withRules = await callFormatWebhook(request, { url: "https://n8n.test/x", secret: SECRET, fetchImpl: okFetch(goodBody) });
+    expect(withRules).toMatchObject({ ok: true, interpretationOmitted: false });
+    const { interpreted: _omit, ...withoutInterpretation } = goodBody;
+    void _omit;
+    const omitted = await callFormatWebhook(request, { url: "https://n8n.test/x", secret: SECRET, fetchImpl: okFetch(withoutInterpretation) });
+    expect(omitted).toMatchObject({ ok: true, interpretationOmitted: true });
+    const partial = await callFormatWebhook(request, { url: "https://n8n.test/x", secret: SECRET, fetchImpl: okFetch({ ...goodBody, interpreted: { notes: ["x"] } }) });
+    expect(partial).toMatchObject({ ok: true, interpretationOmitted: true });
+  });
+
   it("says which field of the answer was refused, without echoing its content", async () => {
     const bad = { ...goodBody, proposals: [{ ...goodBody.proposals[0], rules: { format: "SECRET-LOOKING-VALUE" } }] };
     const r = await callFormatWebhook(request, { url: "https://n8n.test/x", secret: SECRET, fetchImpl: okFetch(bad) });
@@ -153,6 +164,8 @@ describe("buildStoredResult", () => {
   it("produces data that the stored schema accepts after a JSON round trip", () => {
     const stored = buildStoredResult(goodBody, request);
     expect(storedResultSchema.safeParse(JSON.parse(JSON.stringify(stored))).success).toBe(true);
+    expect(buildStoredResult(goodBody, request, { interpretationOmitted: true }).interpretation_omitted).toBe(true);
+    expect(stored.interpretation_omitted).toBe(false);
     expect(storedResultSchema.safeParse({ accepted: "x" }).success).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 import "server-only";
-import { assignPools, detectConflicts, effectivePoolCount, generateSchedule, MAX_POOLS, poolLetter, resolveRules } from "@/domain";
+import { assignPools, detectConflicts, effectivePoolCount, generateSchedule, isStartedMatch, MAX_POOLS, poolLetter, resolveRules } from "@/domain";
 import { loadPlanning } from "@/lib/organizer/load";
 
 // Shared by the Pools / Schedule screens and by "apply the chosen format": one implementation of
@@ -8,7 +8,6 @@ import { loadPlanning } from "@/lib/organizer/load";
 
 export type PlanningFailure = "matchesExist" | "locked" | "rulesInvalid" | "noFields" | "noPools" | "nothingToPlan" | "conflict" | "generic";
 
-const isStarted = (status: string) => status === "in_progress" || status === "done";
 
 // (Re)creates the pools and spreads the accepted teams (registration order).
 // `poolCount` overrides rules.pool_count (used to cap the count by the accepted teams).
@@ -32,11 +31,21 @@ export async function rebuildPools(tournamentId: string, poolPrefix: string, opt
     .order("position");
   if (created.error || !created.data) return "generic";
 
+  // pool and position (= order in the pool) of every accepted team, in ONE transaction
   const split = assignPools(accepted, poolCount);
-  for (const [index, teamIds] of split.entries()) {
-    if (teamIds.length === 0) continue;
-    const { error } = await supabase.from("teams").update({ pool_id: created.data[index].id }).in("id", teamIds).eq("tournament_id", tournamentId);
-    if (error) return "generic";
+  const items = split.flatMap((teamIds, index) => teamIds.map((teamId, position) => ({ team_id: teamId, pool_id: created.data[index].id, position })));
+  if (items.length > 0) {
+    const { error } = await supabase.rpc("save_teams_layout", { p_tournament_id: tournamentId, p_items: items });
+    if (error) {
+      // transitional: the database may not have migration 0009 yet (function missing): assign the pools only
+      const missing = error.code === "PGRST202" || error.code === "42883" || /save_teams_layout/.test(error.message);
+      if (!missing) return "generic";
+      for (const [index, teamIds] of split.entries()) {
+        if (teamIds.length === 0) continue;
+        const legacy = await supabase.from("teams").update({ pool_id: created.data[index].id }).in("id", teamIds).eq("tournament_id", tournamentId);
+        if (legacy.error) return "generic";
+      }
+    }
   }
   return null;
 }
@@ -45,7 +54,7 @@ export async function rebuildPools(tournamentId: string, poolPrefix: string, opt
 export async function rebuildSchedule(tournamentId: string): Promise<PlanningFailure | null> {
   const { supabase, tournament, pools, teams, fields, matches } = await loadPlanning(tournamentId);
   if (!tournament) return "generic";
-  if (matches.some((m) => isStarted(m.status))) return "locked";
+  if (matches.some((m) => isStartedMatch(m.status))) return "locked";
 
   let rules;
   try {
@@ -90,7 +99,7 @@ export type ApplyCheck =
 export async function checkApplyFormat(tournamentId: string): Promise<ApplyCheck> {
   const { tournament, pools, teams, fields, matches } = await loadPlanning(tournamentId);
   if (!tournament) return { ok: false, failure: "generic" };
-  if (matches.some((m) => isStarted(m.status))) return { ok: false, failure: "locked" };
+  if (matches.some((m) => isStartedMatch(m.status))) return { ok: false, failure: "locked" };
   let rules;
   try {
     rules = resolveRules(tournament.disciplineRules, tournament.rules);

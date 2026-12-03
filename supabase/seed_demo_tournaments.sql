@@ -1,0 +1,212 @@
+-- seed_demo_tournaments.sql — DEV / DEMO ONLY. Re-runnable: it REPLACES its own 4 tournaments (ids ...b101 to ...b104)
+-- and everything attached to them. Nothing else is touched (the Hackathon of seed_tournament.sql, accounts, sports).
+--
+-- Prerequisites, in this order: the migrations, seed_disciplines.sql, and an ACCOUNT for the owner below
+-- (sign up on the site first: the seed does not create accounts and never sets a password).
+--
+-- OWNER: change the e-mail on the line "c_owner_email" if needed. It is the only place where it appears.
+-- (If this file is pushed to a PUBLIC repository, that address becomes public: replace it before pushing.)
+--
+-- What it creates (same owner for all; the 16 funny team names of seed_tournament.sql are reused):
+--   1. "Coupe du Compilateur"        football à 5   FINISHED  2 pools of 4, 3 pts a win, 1 a draw   (every match played, with scores)
+--   2. "Le Tournoi du Pull Request"  basket 3x3     RUNNING   3 pools of 4, 15 min matches          (some played, one in progress, the rest to come)
+--   3. "Challenge Hand-Over"         handball       OPEN      one pool of 8, 2 x 20 min             (registrations: 6 accepted, 1 pending, 1 waiting list)
+--   4. "Badminton Open Source"       badminton      DRAFT     4 pools of 3, 2 sets to 21            (private, no team yet)
+-- Times of the running tournament follow the moment the seed is run (it starts 2 hours before), the finished one is in the past.
+
+-- ---------------------------------------------------------------------------------------------
+-- helpers (session-local, they disappear at the end of the session)
+-- ---------------------------------------------------------------------------------------------
+
+-- work table of the schedule builder: created once per session, emptied by each call
+do $$ begin if to_regclass('pg_temp.seed_queue') is not null then drop table pg_temp.seed_queue; end if; end $$;
+create temp table seed_queue (seq serial, pool_id uuid, rnd integer, team_a uuid, team_b uuid, placed boolean default false);
+
+-- the 16 team names of seed_tournament.sql, in the same order
+create function pg_temp.seed_names() returns text[] language sql immutable as $$
+  select array[
+    'Les Block-Chaînes', 'Ace as a Service', 'Les Passeurs de Paquets', 'Les Libéros Linux',
+    'Attaque DDoS', 'Git Push --Force', 'Les 404 Introuvables', 'Les Débogueurs Anonymes',
+    'Ctrl+Alt+Smash', 'Les Pare-Feu Percés', 'Les Smash-Cookies', 'Les Mots de Passe 123456',
+    'Les Lag Spikes', 'Le Cloud Hybride', 'Les Zéros et les Uns', 'Wi-Fi Faible, Smash Fort'
+  ];
+$$;
+
+-- a small deterministic number from a text (same input, same number: the seed gives the same scores every time)
+create function pg_temp.seed_hash(p_key text) returns integer language sql immutable as $$
+  select ('x' || substr(md5(p_key), 1, 6))::bit(24)::integer;
+$$;
+
+-- a plausible final score for the sport (a, b). Sets sports store the number of sets won.
+create function pg_temp.seed_score(p_sport text, p_key text) returns integer[] language plpgsql immutable as $$
+declare
+  h1 integer := pg_temp.seed_hash(p_key || 'a');
+  h2 integer := pg_temp.seed_hash(p_key || 'b');
+  a_wins boolean := pg_temp.seed_hash(p_key || 'w') % 2 = 0;
+begin
+  case p_sport
+    when 'football-5' then return array[h1 % 6, h2 % 6];                 -- draws happen
+    when 'handball'   then return array[18 + h1 % 14, 18 + h2 % 14];
+    when 'basketball-3x3' then                                          -- first to 21, never a draw
+      return case when a_wins then array[21, 7 + h2 % 13] else array[7 + h1 % 13, 21] end;
+    else                                                                -- sets (badminton, volleyball): 2-0 or 2-1
+      return case when a_wins then array[2, h1 % 2] else array[h2 % 2, 2] end;
+  end case;
+end;
+$$;
+
+-- tournament + fields + pools + teams (names reused), teams dealt into the pools in order, like the app does
+create function pg_temp.seed_tournament(
+  p_id uuid, p_index integer, p_owner uuid, p_slug text, p_name text, p_sport text, p_starts_at timestamptz,
+  p_venue text, p_capacity integer, p_status text, p_public boolean, p_description text, p_rules jsonb,
+  p_fields integer, p_pools integer, p_name_offset integer, p_accepted integer, p_pending integer, p_waitlisted integer
+) returns void language plpgsql as $$
+declare
+  n integer; total integer := p_accepted + p_pending + p_waitlisted; v_status text; v_team uuid; v_pool uuid;
+begin
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, venue, capacity, rules, format_description, status, is_public, created_by)
+  select p_id, p_slug, p_name, d.id, p_starts_at, p_venue, p_capacity, p_rules, p_description, p_status, p_public, p_owner
+  from public.disciplines d where d.slug = p_sport;
+  if not found then raise exception 'Sport % introuvable : exécutez d''abord seed_disciplines.sql', p_sport; end if;
+
+  for n in 1 .. p_fields loop
+    insert into public.fields (id, tournament_id, name)
+    values (('00000000-0000-0000-0000-0000000f' || lpad((p_index * 10 + n)::text, 4, '0'))::uuid, p_id, 'Terrain ' || n);
+  end loop;
+
+  for n in 1 .. p_pools loop
+    insert into public.pools (id, tournament_id, name, position)
+    values (('00000000-0000-0000-0000-0000000c' || lpad((p_index * 10 + n)::text, 4, '0'))::uuid, p_id, 'Poule ' || chr(64 + n), n);
+  end loop;
+
+  for n in 1 .. total loop
+    v_status := case when n <= p_accepted then 'accepted' when n <= p_accepted + p_pending then 'pending' else 'waitlisted' end;
+    v_team := ('00000000-0000-0000-0000-0000000e' || lpad((p_index * 100 + n)::text, 4, '0'))::uuid;
+    -- accepted teams of a tournament with pools are dealt one by one: team n goes to pool ((n-1) mod pools) + 1
+    v_pool := case when v_status = 'accepted' and p_pools > 0
+                   then ('00000000-0000-0000-0000-0000000c' || lpad((p_index * 10 + ((n - 1) % p_pools) + 1)::text, 4, '0'))::uuid end;
+    insert into public.teams (id, tournament_id, pool_id, pool_position, name, contact_email, status)
+    values (v_team, p_id, v_pool, case when v_pool is not null then (n - 1) / p_pools end,
+            (pg_temp.seed_names())[((p_name_offset + n - 1) % 16) + 1], 'equipe' || ((p_name_offset + n - 1) % 16 + 1) || '@demo.test', v_status);
+  end loop;
+end;
+$$;
+
+-- round-robin inside every pool (circle method, same as the application), placed greedily on the fields:
+-- a slot never has a field used twice nor a team playing twice. All matches start 'scheduled'.
+create function pg_temp.seed_schedule(p_id uuid, p_start timestamptz, p_duration integer, p_break integer) returns void language plpgsql as $$
+declare
+  pool record; ids uuid[]; m integer; r integer; i integer; rot uuid[]; fields uuid[]; slot integer := 0; used integer; busy uuid[]; q record; remaining integer;
+begin
+  truncate seed_queue;
+  for pool in select id, position from public.pools where tournament_id = p_id order by position loop
+    select array_agg(t.id order by t.pool_position, t.name) into ids from public.teams t where t.pool_id = pool.id and t.status = 'accepted';
+    if ids is null or cardinality(ids) < 2 then continue; end if;
+    if cardinality(ids) % 2 = 1 then ids := ids || null::uuid; end if;        -- a bye for an odd pool
+    m := cardinality(ids);
+    for r in 0 .. m - 2 loop
+      for i in 1 .. m / 2 loop
+        if ids[i] is not null and ids[m + 1 - i] is not null then
+          insert into seed_queue (pool_id, rnd, team_a, team_b) values (pool.id, r, ids[i], ids[m + 1 - i]);
+        end if;
+      end loop;
+      rot := ids[1:1] || ids[m:m] || ids[2:m - 1];                            -- keep the first, rotate the others
+      ids := rot;
+    end loop;
+  end loop;
+
+  select array_agg(f.id order by f.name) into fields from public.fields f where f.tournament_id = p_id;
+  loop
+    select count(*) into remaining from seed_queue where not placed;
+    exit when remaining = 0;
+    used := 0; busy := '{}';
+    for q in select * from seed_queue where not placed order by rnd, (select position from public.pools where id = pool_id), seq loop
+      exit when used >= cardinality(fields);
+      if q.team_a = any(busy) or q.team_b = any(busy) then continue; end if;
+      used := used + 1;
+      busy := busy || q.team_a || q.team_b;
+      insert into public.matches (tournament_id, pool_id, field_id, team_a, team_b, starts_at, ends_at, status)
+      values (p_id, q.pool_id, fields[used], q.team_a, q.team_b,
+              p_start + make_interval(mins => slot * (p_duration + p_break)),
+              p_start + make_interval(mins => slot * (p_duration + p_break) + p_duration), 'scheduled');
+      update seed_queue set placed = true where seq = q.seq;
+    end loop;
+    slot := slot + 1;
+  end loop;
+  truncate seed_queue;
+end;
+$$;
+
+-- plays the tournament: 'all' = every match finished; 'live' = what is over is finished, what is under way is in progress,
+-- the rest stays scheduled (relative to now()). Scores follow the sport.
+create function pg_temp.seed_play(p_id uuid, p_sport text, p_mode text) returns void language plpgsql as $$
+declare m record; s integer[]; v_status text;
+begin
+  for m in select id, starts_at, ends_at from public.matches where tournament_id = p_id loop
+    v_status := case when p_mode = 'all' then 'done'
+                     when m.ends_at <= now() then 'done'
+                     when m.starts_at <= now() then 'in_progress'
+                     else 'scheduled' end;
+    s := pg_temp.seed_score(p_sport, m.id::text);
+    if v_status = 'done' then
+      update public.matches set status = 'done', score_a = s[1], score_b = s[2] where id = m.id;
+    elsif v_status = 'in_progress' then
+      update public.matches set status = 'in_progress', score_a = s[1] / 2, score_b = s[2] / 2 where id = m.id;  -- partial score
+    end if;
+  end loop;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------------------------
+-- the seed
+-- ---------------------------------------------------------------------------------------------
+do $$
+declare
+  c_owner_email constant text := 'organizer@demo.test';   -- <<< the owner of the 4 tournaments
+  v_owner uuid;
+  v_now timestamptz := now();
+  -- 127 min ago = 6 slots of 20 min + 7 min: right now a match is 7 minutes in (so one is IN PROGRESS), earlier ones are finished
+  v_run_start timestamptz := date_trunc('minute', now()) - interval '127 minutes';
+begin
+  select u.id into v_owner from auth.users u where lower(u.email) = lower(c_owner_email);
+  if v_owner is null then
+    raise exception 'Compte % introuvable : créez-le d''abord (page d''inscription du site), puis relancez ce fichier.', c_owner_email;
+  end if;
+  if not exists (select 1 from public.profiles p where p.id = v_owner) then
+    raise exception 'Le compte % n''a pas de profil : connectez-vous une fois sur le site, puis relancez ce fichier.', c_owner_email;
+  end if;
+
+  delete from public.tournaments where id in (
+    '00000000-0000-0000-0000-00000000b101', '00000000-0000-0000-0000-00000000b102',
+    '00000000-0000-0000-0000-00000000b103', '00000000-0000-0000-0000-00000000b104');
+
+  -- 1. FINISHED: football à 5, 8 teams, 2 pools of 4, 2 fields, 20 min + 10 min break, played 6 weeks ago
+  perform pg_temp.seed_tournament('00000000-0000-0000-0000-00000000b101', 1, v_owner, 'coupe-du-compilateur', 'Coupe du Compilateur',
+    'football-5', date_trunc('day', v_now) - interval '45 days' + interval '9 hours', 'Five du Campus', 8, 'done', true,
+    '2 poules de 4 équipes, tous contre tous, matchs de 20 minutes, 3 points la victoire et 1 le nul. Pas de phase finale.',
+    '{"pool_count": 2, "format": "round_robin", "break_minutes": 10}'::jsonb, 2, 2, 0, 8, 0, 0);
+  perform pg_temp.seed_schedule('00000000-0000-0000-0000-00000000b101', date_trunc('day', v_now) - interval '45 days' + interval '9 hours', 20, 10);
+  perform pg_temp.seed_play('00000000-0000-0000-0000-00000000b101', 'football-5', 'all');
+
+  -- 2. RUNNING: basket 3x3, 12 teams, 3 pools of 4, 2 fields, 15 min + 5 min break, started 2 hours ago
+  perform pg_temp.seed_tournament('00000000-0000-0000-0000-00000000b102', 2, v_owner, 'tournoi-du-pull-request', 'Le Tournoi du Pull Request',
+    'basketball-3x3', v_run_start, 'Playground du Serveur', 12, 'running', true,
+    '3 poules de 4 équipes en tournoi toutes rondes, matchs de 15 minutes ou 21 points, 2 terrains, 5 minutes de pause entre les matchs.',
+    '{"pool_count": 3, "format": "round_robin", "break_minutes": 5}'::jsonb, 2, 3, 4, 12, 0, 0);
+  perform pg_temp.seed_schedule('00000000-0000-0000-0000-00000000b102', v_run_start, 15, 5);
+  perform pg_temp.seed_play('00000000-0000-0000-0000-00000000b102', 'basketball-3x3', 'live');
+
+  -- 3. OPEN: handball, registrations in progress (6 accepted, 1 pending, 1 waiting list), no pools nor schedule yet
+  perform pg_temp.seed_tournament('00000000-0000-0000-0000-00000000b103', 3, v_owner, 'challenge-hand-over', 'Challenge Hand-Over',
+    'handball', date_trunc('day', v_now) + interval '30 days' + interval '10 hours', 'Gymnase des Passerelles', 10, 'open', true,
+    'Une seule poule de 8 équipes, tout le monde rencontre tout le monde. Matchs de 2 x 20 minutes, 15 minutes de pause.',
+    '{"pool_count": 1, "format": "round_robin", "break_minutes": 15}'::jsonb, 2, 0, 8, 6, 1, 1);
+
+  -- 4. DRAFT: badminton, private, nothing registered, only the wish for the format
+  perform pg_temp.seed_tournament('00000000-0000-0000-0000-00000000b104', 4, v_owner, 'badminton-open-source', 'Badminton Open Source',
+    'badminton', date_trunc('day', v_now) + interval '60 days' + interval '9 hours', 'Halle des Contributeurs', 12, 'draft', false,
+    '4 poules de 3 équipes, 2 sets gagnants à 21 points, 10 minutes de pause entre les matchs, 3 terrains.',
+    '{"pool_count": 4, "format": "round_robin", "break_minutes": 10}'::jsonb, 3, 0, 0, 0, 0, 0);
+
+  raise notice 'Seed de démonstration créé pour % : 4 tournois (terminé, en cours, inscriptions ouvertes, brouillon).', c_owner_email;
+end $$;

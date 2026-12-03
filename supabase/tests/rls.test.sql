@@ -554,3 +554,351 @@ begin
   -- deleting a tournament removes its requests
   delete from public.tournaments where id = '00000000-0000-0000-0000-00000000b003';
 end $$;
+
+-- T10 drag and drop: save_teams_layout() and swap_matches() ---------------------------------
+do $$
+declare
+  n int; v_t uuid := gen_random_uuid(); p1 uuid := gen_random_uuid(); p2 uuid := gen_random_uuid();
+  t1 uuid := gen_random_uuid(); t2 uuid := gen_random_uuid(); t3 uuid := gen_random_uuid(); t4 uuid := gen_random_uuid();
+  tp uuid := gen_random_uuid(); foreign_pool uuid;
+  a uuid; b uuid; a_start timestamptz; a_field uuid; b_start timestamptz; b_field uuid;
+begin
+  -- fixtures: a draft tournament of organizer a004 with 2 pools, 4 accepted teams and 1 pending team
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a004', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, capacity)
+  values (v_t, 'layout-test', 'Layout', '00000000-0000-0000-0000-00000000d001', '2027-11-01 09:00+02', 8);
+  insert into public.pools (id, tournament_id, name, position) values (p1, v_t, 'Poule A', 1), (p2, v_t, 'Poule B', 2);
+  insert into public.teams (id, tournament_id, name, contact_email, status) values
+    (t1, v_t, 'L1', 'l1@demo.test', 'accepted'), (t2, v_t, 'L2', 'l2@demo.test', 'accepted'),
+    (t3, v_t, 'L3', 'l3@demo.test', 'accepted'), (t4, v_t, 'L4', 'l4@demo.test', 'accepted'),
+    (tp, v_t, 'LP', 'lp@demo.test', 'pending');
+
+  -- move, reorder and unassign in one call
+  perform public.save_teams_layout(v_t, jsonb_build_array(
+    jsonb_build_object('team_id', t2, 'pool_id', p1, 'position', 0),
+    jsonb_build_object('team_id', t1, 'pool_id', p1, 'position', 1),
+    jsonb_build_object('team_id', t3, 'pool_id', p2, 'position', 0),
+    jsonb_build_object('team_id', t4, 'pool_id', null, 'position', 0)));
+  if (select pool_id from public.teams where id = t2) <> p1 or (select pool_position from public.teams where id = t2) <> 0
+     or (select pool_position from public.teams where id = t1) <> 1 or (select pool_id from public.teams where id = t4) is not null then
+    raise exception 'FAIL T10a: layout not saved';
+  end if;
+
+  -- all or nothing: one unknown team, one pending team, one foreign pool => nothing changes
+  begin
+    perform public.save_teams_layout(v_t, jsonb_build_array(
+      jsonb_build_object('team_id', t1, 'pool_id', p2, 'position', 0), jsonb_build_object('team_id', gen_random_uuid(), 'pool_id', p1, 'position', 1)));
+    raise exception 'FAIL T10b: unknown team accepted';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.save_teams_layout(v_t, jsonb_build_array(jsonb_build_object('team_id', tp, 'pool_id', p1, 'position', 0)));
+    raise exception 'FAIL T10c: pending team placed in a pool';
+  exception when invalid_parameter_value then null;
+  end;
+  if (select pool_id from public.teams where id = t1) <> p1 then raise exception 'FAIL T10d: partial change kept'; end if;
+  select id into foreign_pool from public.pools where tournament_id = '00000000-0000-0000-0000-00000000b001' limit 1;
+  reset role;
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a004', true);
+  set local role authenticated;
+  -- the pool of another tournament is refused by the composite foreign key (organizer a004 cannot even see it)
+  begin
+    perform public.save_teams_layout(v_t, jsonb_build_array(jsonb_build_object('team_id', t1, 'pool_id', '00000000-0000-0000-0000-00000000c001', 'position', 0)));
+    raise exception 'FAIL T10e: pool of another tournament accepted';
+  exception when foreign_key_violation then null;
+  end;
+  begin
+    perform public.save_teams_layout(v_t, '{"not": "an array"}'::jsonb);
+    raise exception 'FAIL T10f: non-array accepted';
+  exception when invalid_parameter_value then null;
+  end;
+  reset role;
+
+  -- a foreign organizer, a team manager and an anonymous visitor cannot use it
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a002', true);
+  set local role authenticated;
+  begin
+    perform public.save_teams_layout(v_t, '[]'::jsonb);
+    raise exception 'FAIL T10g: foreign organizer saved a layout';
+  exception when insufficient_privilege then null;
+  end;
+  -- a002 organizes b001 which has matches: refused
+  begin
+    perform public.save_teams_layout('00000000-0000-0000-0000-00000000b001', '[]'::jsonb);
+    raise exception 'FAIL T10h: layout saved while matches exist';
+  exception when check_violation then null;
+  end;
+  reset role;
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a003', true);
+  set local role authenticated;
+  begin
+    update public.teams set pool_position = 3 where id = '00000000-0000-0000-0000-0000000e0001';
+    raise exception 'FAIL T10i: team manager reordered his team';
+  exception when insufficient_privilege then null;
+  end;
+  reset role;
+  set local role anon;
+  begin
+    perform public.save_teams_layout(v_t, '[]'::jsonb);
+    raise exception 'FAIL T10j: anon called save_teams_layout';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.swap_matches(gen_random_uuid(), gen_random_uuid());
+    raise exception 'FAIL T10k: anon called swap_matches';
+  exception when insufficient_privilege then null;
+  end;
+  reset role;
+
+  -- swap two scheduled matches of b001 (organizer a002): different pools, different slots
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a002', true);
+  set local role authenticated;
+  select m.id, m.starts_at, m.field_id into a, a_start, a_field from public.matches m where m.tournament_id = '00000000-0000-0000-0000-00000000b001' order by m.starts_at, m.field_id limit 1;
+  select m.id, m.starts_at, m.field_id into b, b_start, b_field from public.matches m
+   -- one hour later on another field: another pool, so no team in common with match a
+   where m.tournament_id = '00000000-0000-0000-0000-00000000b001' and m.field_id <> a_field and m.starts_at = a_start + interval '1 hour' order by m.field_id limit 1;
+  perform public.swap_matches(a, b);
+  if not exists (select 1 from public.matches where id = a and starts_at = b_start and field_id = b_field)
+     or not exists (select 1 from public.matches where id = b and starts_at = a_start and field_id = a_field) then
+    raise exception 'FAIL T10l: slots not exchanged';
+  end if;
+  perform public.swap_matches(a, b); -- swap back
+  if not exists (select 1 from public.matches where id = a and starts_at = a_start and field_id = a_field) then
+    raise exception 'FAIL T10m: swap back did not restore';
+  end if;
+  begin
+    perform public.swap_matches(a, a);
+    raise exception 'FAIL T10n: a match swapped with itself';
+  exception when invalid_parameter_value then null;
+  end;
+  -- a cancelled match cannot be moved
+  update public.matches set status = 'cancelled' where id = b;
+  begin
+    perform public.swap_matches(a, b);
+    raise exception 'FAIL T10o: cancelled match swapped';
+  exception when check_violation then null;
+  end;
+  update public.matches set status = 'scheduled' where id = b;
+  reset role;
+
+  -- a foreign organizer cannot swap them
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a004', true);
+  set local role authenticated;
+  begin
+    perform public.swap_matches(a, b);
+    raise exception 'FAIL T10p: foreign organizer swapped matches';
+  exception when insufficient_privilege then null;
+  end;
+
+  -- a swap that would make a team play twice at once is refused and leaves everything as it was
+  declare
+    f1 uuid := gen_random_uuid(); f2 uuid := gen_random_uuid();
+    s1 uuid := gen_random_uuid(); s2 uuid := gen_random_uuid(); s3 uuid := gen_random_uuid(); s4 uuid := gen_random_uuid(); s5 uuid := gen_random_uuid();
+    m1 uuid := gen_random_uuid(); m2 uuid := gen_random_uuid(); m3 uuid := gen_random_uuid();
+  begin
+    insert into public.fields (id, tournament_id, name) values (f1, v_t, 'Terrain X'), (f2, v_t, 'Terrain Y');
+    insert into public.teams (id, tournament_id, name, contact_email, status) values
+      (s1, v_t, 'S1', 's1@demo.test', 'pending'), (s2, v_t, 'S2', 's2@demo.test', 'pending'), (s3, v_t, 'S3', 's3@demo.test', 'pending'),
+      (s4, v_t, 'S4', 's4@demo.test', 'pending'), (s5, v_t, 'S5', 's5@demo.test', 'pending');
+    insert into public.matches (id, tournament_id, field_id, team_a, team_b, starts_at, ends_at) values
+      (m1, v_t, f1, s1, s2, '2027-11-01 09:00+02', '2027-11-01 10:00+02'),   -- S1 plays at 09:00
+      (m2, v_t, f2, s3, s4, '2027-11-01 10:00+02', '2027-11-01 11:00+02'),
+      (m3, v_t, f1, s1, s5, '2027-11-01 10:00+02', '2027-11-01 11:00+02');   -- S1 plays again at 10:00
+    begin
+      perform public.swap_matches(m1, m2); -- m1 would move to 10:00: S1 against S1
+      raise exception 'FAIL T10q: team overlap accepted';
+    exception when check_violation then null;
+    end;
+    if not exists (select 1 from public.matches where id = m1 and field_id = f1 and starts_at = '2027-11-01 09:00+02')
+       or not exists (select 1 from public.matches where id = m2 and field_id = f2 and starts_at = '2027-11-01 10:00+02') then
+      raise exception 'FAIL T10r: refused swap changed the data';
+    end if;
+  end;
+  reset role;
+end $$;
+
+-- T11 apply_schedule(): the reordered schedule is written all or nothing ---------------------------------
+do $$
+declare
+  v_t uuid := gen_random_uuid(); f1 uuid := gen_random_uuid(); f2 uuid := gen_random_uuid();
+  s1 uuid := gen_random_uuid(); s2 uuid := gen_random_uuid(); s3 uuid := gen_random_uuid(); s4 uuid := gen_random_uuid();
+  m1 uuid := gen_random_uuid(); m2 uuid := gen_random_uuid(); m3 uuid := gen_random_uuid(); mdone uuid := gen_random_uuid();
+  item jsonb;
+  snapshot text;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a004', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at) values (v_t, 'apply-test', 'Apply', '00000000-0000-0000-0000-00000000d001', '2027-12-01 09:00+02');
+  insert into public.fields (id, tournament_id, name) values (f1, v_t, 'F1'), (f2, v_t, 'F2');
+  insert into public.teams (id, tournament_id, name, contact_email, status) values
+    (s1, v_t, 'A', 'a@demo.test', 'pending'), (s2, v_t, 'B', 'b@demo.test', 'pending'), (s3, v_t, 'C', 'c@demo.test', 'pending'), (s4, v_t, 'D', 'd@demo.test', 'pending');
+  insert into public.matches (id, tournament_id, field_id, team_a, team_b, starts_at, ends_at, status) values
+    (m1, v_t, f1, s1, s2, '2027-12-01 09:00+02', '2027-12-01 10:00+02', 'scheduled'),   -- A-B
+    (m2, v_t, f2, s3, s4, '2027-12-01 09:00+02', '2027-12-01 10:00+02', 'scheduled'),   -- C-D
+    (m3, v_t, f1, s1, s3, '2027-12-01 10:00+02', '2027-12-01 11:00+02', 'scheduled'),   -- A-C
+    (mdone, v_t, f2, s2, s4, '2027-12-01 12:00+02', '2027-12-01 13:00+02', 'done');     -- B-D, finished
+  select string_agg(id::text || field_id::text || starts_at::text, ',' order by id) into snapshot from public.matches where tournament_id = v_t;
+
+  -- a valid reordering: m3 first, then m1 and m2 swap their fields in the next slot (matches trade places)
+  perform public.apply_schedule(v_t, jsonb_build_array(
+    jsonb_build_object('match_id', m3, 'field_id', f1, 'starts_at', '2027-12-01 09:00+02', 'ends_at', '2027-12-01 10:00+02'),
+    jsonb_build_object('match_id', m1, 'field_id', f2, 'starts_at', '2027-12-01 10:00+02', 'ends_at', '2027-12-01 11:00+02'),
+    jsonb_build_object('match_id', m2, 'field_id', f1, 'starts_at', '2027-12-01 10:00+02', 'ends_at', '2027-12-01 11:00+02')));
+  if not exists (select 1 from public.matches where id = m3 and field_id = f1 and starts_at = '2027-12-01 09:00+02')
+     or not exists (select 1 from public.matches where id = m1 and field_id = f2 and starts_at = '2027-12-01 10:00+02')
+     or not exists (select 1 from public.matches where id = m2 and field_id = f1 and starts_at = '2027-12-01 10:00+02') then
+    raise exception 'FAIL T11a: schedule not applied';
+  end if;
+  select string_agg(id::text || field_id::text || starts_at::text, ',' order by id) into snapshot from public.matches where tournament_id = v_t;
+
+  -- refusals leave the schedule exactly as it was
+  begin  -- a team twice at once (m3 and m1 both have team A)
+    perform public.apply_schedule(v_t, jsonb_build_array(
+      jsonb_build_object('match_id', m1, 'field_id', f2, 'starts_at', '2027-12-01 09:00+02', 'ends_at', '2027-12-01 10:00+02')));
+    raise exception 'FAIL T11b: team overlap accepted';
+  exception when check_violation then null;
+  end;
+  begin  -- the same field twice at once
+    perform public.apply_schedule(v_t, jsonb_build_array(
+      jsonb_build_object('match_id', m1, 'field_id', f1, 'starts_at', '2027-12-01 14:00+02', 'ends_at', '2027-12-01 15:00+02'),
+      jsonb_build_object('match_id', m2, 'field_id', f1, 'starts_at', '2027-12-01 14:30+02', 'ends_at', '2027-12-01 15:30+02')));
+    raise exception 'FAIL T11c: field overlap accepted';
+  exception when exclusion_violation then null;
+  end;
+  begin  -- a finished match cannot be moved
+    perform public.apply_schedule(v_t, jsonb_build_array(
+      jsonb_build_object('match_id', mdone, 'field_id', f1, 'starts_at', '2027-12-01 16:00+02', 'ends_at', '2027-12-01 17:00+02')));
+    raise exception 'FAIL T11d: finished match moved';
+  exception when invalid_parameter_value then null;
+  end;
+  begin  -- an unknown match
+    perform public.apply_schedule(v_t, jsonb_build_array(
+      jsonb_build_object('match_id', gen_random_uuid(), 'field_id', f1, 'starts_at', '2027-12-01 16:00+02', 'ends_at', '2027-12-01 17:00+02')));
+    raise exception 'FAIL T11e: unknown match accepted';
+  exception when invalid_parameter_value then null;
+  end;
+  begin  -- one bad item cancels the good ones before it
+    perform public.apply_schedule(v_t, jsonb_build_array(
+      jsonb_build_object('match_id', m1, 'field_id', f2, 'starts_at', '2027-12-01 18:00+02', 'ends_at', '2027-12-01 19:00+02'),
+      jsonb_build_object('match_id', gen_random_uuid(), 'field_id', f1, 'starts_at', '2027-12-01 18:00+02', 'ends_at', '2027-12-01 19:00+02')));
+    raise exception 'FAIL T11f: partial schedule kept';
+  exception when invalid_parameter_value then null;
+  end;
+  begin  -- an end before the start
+    perform public.apply_schedule(v_t, jsonb_build_array(
+      jsonb_build_object('match_id', m1, 'field_id', f2, 'starts_at', '2027-12-01 18:00+02', 'ends_at', '2027-12-01 17:00+02')));
+    raise exception 'FAIL T11g: reversed times accepted';
+  exception when check_violation then null;
+  end;
+  begin
+    perform public.apply_schedule(v_t, '{"x": 1}'::jsonb);
+    raise exception 'FAIL T11h: non-array accepted';
+  exception when invalid_parameter_value then null;
+  end;
+  if (select string_agg(id::text || field_id::text || starts_at::text, ',' order by id) from public.matches where tournament_id = v_t) <> snapshot then
+    raise exception 'FAIL T11i: a refused call changed the schedule';
+  end if;
+  reset role;
+
+  -- a foreign organizer and an anonymous visitor cannot use it
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a002', true);
+  set local role authenticated;
+  begin
+    perform public.apply_schedule(v_t, '[]'::jsonb);
+    raise exception 'FAIL T11j: foreign organizer applied a schedule';
+  exception when insufficient_privilege then null;
+  end;
+  reset role;
+  set local role anon;
+  begin
+    perform public.apply_schedule(v_t, '[]'::jsonb);
+    raise exception 'FAIL T11k: anon applied a schedule';
+  exception when insufficient_privilege then null;
+  end;
+  reset role;
+end $$;
+
+-- T12 started and finished matches are frozen ---------------------------------------------------------------
+do $$
+declare
+  v_t uuid := gen_random_uuid(); f1 uuid := gen_random_uuid(); f2 uuid := gen_random_uuid(); f3 uuid := gen_random_uuid();
+  s1 uuid := gen_random_uuid(); s2 uuid := gen_random_uuid(); s3 uuid := gen_random_uuid(); s4 uuid := gen_random_uuid();
+  ip uuid := gen_random_uuid(); dn uuid := gen_random_uuid(); sc uuid := gen_random_uuid(); n int;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a004', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at) values (v_t, 'frozen-test', 'Frozen', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02');
+  insert into public.fields (id, tournament_id, name) values (f1, v_t, 'F1'), (f2, v_t, 'F2'), (f3, v_t, 'F3');
+  insert into public.teams (id, tournament_id, name, contact_email, status) values
+    (s1, v_t, 'A', 'a@demo.test', 'pending'), (s2, v_t, 'B', 'b@demo.test', 'pending'), (s3, v_t, 'C', 'c@demo.test', 'pending'), (s4, v_t, 'D', 'd@demo.test', 'pending');
+  insert into public.matches (id, tournament_id, field_id, team_a, team_b, starts_at, ends_at, status) values
+    (ip, v_t, f1, s1, s2, '2027-12-05 09:00+02', '2027-12-05 10:00+02', 'in_progress'),
+    (dn, v_t, f2, s3, s4, '2027-12-05 09:00+02', '2027-12-05 10:00+02', 'done'),
+    (sc, v_t, f1, s1, s3, '2027-12-05 11:00+02', '2027-12-05 12:00+02', 'scheduled');
+
+  -- schedule columns are frozen for a match in progress and for a finished one
+  begin update public.matches set starts_at = '2027-12-05 15:00+02', ends_at = '2027-12-05 16:00+02' where id = ip;
+    raise exception 'FAIL T12a: time of a match in progress changed'; exception when check_violation then null; end;
+  begin update public.matches set field_id = f3 where id = dn;  -- dn is on f2, f3 is free
+    raise exception 'FAIL T12b: field of a finished match changed'; exception when check_violation then null; end;
+  begin update public.matches set field_id = null where id = ip;
+    raise exception 'FAIL T12c: field of a match in progress cleared'; exception when check_violation then null; end;
+  begin update public.matches set team_a = s4 where id = dn;
+    raise exception 'FAIL T12d: team of a finished match changed'; exception when check_violation then null; end;
+  -- ... and so is the status: no going back, no cancelling
+  begin update public.matches set status = 'cancelled' where id = dn;
+    raise exception 'FAIL T12e: finished match cancelled'; exception when check_violation then null; end;
+  begin update public.matches set status = 'scheduled' where id = dn;
+    raise exception 'FAIL T12f: finished match back to scheduled'; exception when check_violation then null; end;
+  begin update public.matches set status = 'scheduled' where id = ip;
+    raise exception 'FAIL T12g: match in progress back to scheduled'; exception when check_violation then null; end;
+  begin update public.matches set status = 'cancelled' where id = ip;
+    raise exception 'FAIL T12h: match in progress cancelled'; exception when check_violation then null; end;
+  -- the platform admin is covered too
+  reset role;
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  begin update public.matches set starts_at = '2027-12-05 15:00+02', ends_at = '2027-12-05 16:00+02' where id = dn;
+    raise exception 'FAIL T12i: admin changed a finished match'; exception when check_violation then null; end;
+  reset role;
+
+  -- what stays possible: scores, the normal life of a match
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a004', true);
+  set local role authenticated;
+  update public.matches set score_a = 2, score_b = 1 where id = ip;
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL T12j: score of a match in progress refused'; end if;
+  update public.matches set status = 'done' where id = ip;  -- in_progress -> done
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL T12k: in_progress -> done refused'; end if;
+  begin update public.matches set status = 'in_progress' where id = ip;
+    raise exception 'FAIL T12l: done match reopened'; exception when check_violation then null; end;
+  update public.matches set status = 'cancelled' where id = sc;   -- a scheduled match can be cancelled and reinstated
+  update public.matches set status = 'scheduled' where id = sc;
+  update public.matches set starts_at = '2027-12-05 13:00+02', ends_at = '2027-12-05 14:00+02' where id = sc;
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL T12m: scheduled match could not be moved'; end if;
+  update public.matches set status = 'in_progress' where id = sc;  -- scheduled -> in_progress
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL T12n: scheduled -> in_progress refused'; end if;
+
+  -- deleting a field used by a finished match is refused (its field would have to be cleared)
+  begin delete from public.fields where id = f2;
+    raise exception 'FAIL T12o: field of a finished match deleted'; exception when check_violation then null; end;
+  reset role;
+
+  -- direct database access (maintenance, no signed-in user) is not blocked
+  perform set_config('request.jwt.claim.sub', '', true);
+  update public.matches set starts_at = '2027-12-05 17:00+02', ends_at = '2027-12-05 18:00+02' where id = dn;
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL T12p: maintenance access blocked'; end if;
+
+  -- deleting the whole tournament still works, finished matches included
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  delete from public.tournaments where id = v_t;
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL T12q: tournament with finished matches could not be deleted'; end if;
+  reset role;
+end $$;

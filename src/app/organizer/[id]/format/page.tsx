@@ -157,7 +157,7 @@ async function Content({
                 ))}
               </ul>
             ) : (
-              <p className="text-sm text-muted-foreground">{f.interpretedNone}</p>
+              <p className="text-sm text-muted-foreground">{result.interpretation_omitted && result.interpreted.notes.length === 0 ? f.interpretedOmitted : f.interpretedNone}</p>
             )}
             {result.interpreted.notes.length > 0 ? (
               <ul className="list-disc pl-5 text-sm text-muted-foreground">

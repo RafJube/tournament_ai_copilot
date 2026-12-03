@@ -64,7 +64,8 @@ export function constraintsFrom(request: ProposalRequest): ProposalConstraints {
 export type WebhookFailure = "not_configured" | "unreachable" | "bad_status" | "invalid_output" | "invalid_response";
 // `detail` (failures only) says which part of the answer was refused: field paths and error kinds, never the
 // full content and never a secret. It is only shown to the platform admin.
-export type WebhookResult = { ok: true; data: AiResponse } | { ok: false; reason: WebhookFailure; detail?: string };
+// `interpretationOmitted`: the model left out the "what I understood" part (so "nothing understood" would be a lie).
+export type WebhookResult = { ok: true; data: AiResponse; interpretationOmitted: boolean } | { ok: false; reason: WebhookFailure; detail?: string };
 
 export function describeIssues(error: { issues: readonly { path: PropertyKey[]; message: string }[] }): string {
   return error.issues
@@ -118,7 +119,10 @@ export async function callFormatWebhook(request: ProposalRequest, config: Webhoo
     return { ok: false, reason: "invalid_output", detail: "the workflow could not read the model output as JSON" };
   }
   const parsed = aiResponseSchema.safeParse(body);
-  return parsed.success ? { ok: true, data: parsed.data } : { ok: false, reason: "invalid_response", detail: describeIssues(parsed.error) };
+  if (!parsed.success) return { ok: false, reason: "invalid_response", detail: describeIssues(parsed.error) };
+  const interpreted = (body as Record<string, unknown>).interpreted;
+  const omitted = typeof interpreted !== "object" || interpreted === null || (interpreted as Record<string, unknown>).rules === undefined;
+  return { ok: true, data: parsed.data, interpretationOmitted: omitted };
 }
 
 // ---- validated result stored in the database and shown to the organizer ---------------------------------------
@@ -146,11 +150,12 @@ export const storedResultSchema = z.object({
   ),
   rejected_count: z.number(),
   duplicates: z.number(),
+  interpretation_omitted: z.boolean().default(false),
 });
 export type StoredResult = z.infer<typeof storedResultSchema>;
 
 // The code decides: only proposals that pass the deterministic validation reach the organizer.
-export function buildStoredResult(ai: AiResponse, request: ProposalRequest): StoredResult {
+export function buildStoredResult(ai: AiResponse, request: ProposalRequest, options: { interpretationOmitted?: boolean } = {}): StoredResult {
   const sport = { defaultRules: request.sport.defaultRules, ruleLimits: request.sport.ruleLimits };
   const list = validateProposals(ai.proposals, sport, constraintsFrom(request));
   return {
@@ -168,6 +173,7 @@ export function buildStoredResult(ai: AiResponse, request: ProposalRequest): Sto
     })),
     rejected_count: list.rejected.length,
     duplicates: list.duplicates,
+    interpretation_omitted: options.interpretationOmitted ?? false,
   };
 }
 

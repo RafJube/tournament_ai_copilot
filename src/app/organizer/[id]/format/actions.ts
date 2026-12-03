@@ -82,7 +82,7 @@ export async function generateProposals(formData: FormData) {
     return redirect(`${base}?error=${webhookErrorKey(result.reason)}${why}`);
   }
 
-  const stored = buildStoredResult(result.data, request);
+  const stored = buildStoredResult(result.data, request, { interpretationOmitted: result.interpretationOmitted });
   const done = stored.accepted.length > 0;
   await supabase.from("format_proposal_requests").update({ status: done ? "done" : "failed", result: stored }).eq("id", row.id);
   if (!done) return fail("noValid");
@@ -142,7 +142,9 @@ export async function chooseProposal(formData: FormData) {
   if (error || !data || data.length !== 1) return fail("generic");
   await supabase.from("format_proposal_requests").update({ chosen_index: index }).eq("id", requestId);
 
-  revalidatePath(base);
+  // every organizer tab reads the rules (pool count on "Pools", durations on "Schedule", the sync notice...):
+  // invalidate them all, otherwise a tab visited earlier keeps showing the old values from the browser cache
+  revalidatePath(`/organizer/${tournamentId}`, "layout");
   redirect(`${base}?chosen=1`);
 }
 
@@ -178,8 +180,6 @@ export async function applyFormat(formData: FormData) {
   const scheduleFailure = await rebuildSchedule(tournamentId);
   if (scheduleFailure) return fail(scheduleFailure === "matchesExist" || scheduleFailure === "noPools" ? "generic" : scheduleFailure);
 
-  revalidatePath(base);
-  revalidatePath(`/organizer/${tournamentId}/pools`);
-  revalidatePath(`/organizer/${tournamentId}/schedule`);
+  revalidatePath(`/organizer/${tournamentId}`, "layout");
   redirect(`${base}?planned=1`);
 }

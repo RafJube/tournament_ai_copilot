@@ -40,6 +40,9 @@ OUTPUT: answer with ONE JSON object and nothing else (no markdown, no comment).
 "interpreted" MUST contain both "rules" (an object, {} when nothing was stated) and "notes" (an array, [] when empty). Every proposal MUST contain all five fields.
 <rules> is an object that may contain ONLY these keys (all optional, integers): "pool_count", "match_duration_minutes", "break_minutes", and "scoring": { "sets_to_win", "points_per_set", "points_to_win" }. Never add any other key.
 
+EXAMPLE of a valid answer (values are illustrative):
+{"interpreted":{"rules":{"pool_count":2,"match_duration_minutes":30},"notes":["2 pools and 30-minute matches requested"]},"proposals":[{"title":"...","summary":"...","rules":{"pool_count":2,"match_duration_minutes":30,"break_minutes":15},"wish_fit":"partial","deviations":["..."]},{"title":"...","summary":"...","rules":{"pool_count":3},"wish_fit":"alternative","deviations":["..."]},{"title":"...","summary":"...","rules":{"pool_count":1},"wish_fit":"alternative","deviations":["..."]}]}
+
 PRIORITIES (from strongest to weakest):
 1. The sport LIMITS in DATA are absolute: never propose a value outside them.
 2. The CONSTRAINTS in DATA: the format must work for up to maxTeams teams on the given number of fields; break_minutes must be at least minBreakMinutes; every pool needs at least 2 teams.

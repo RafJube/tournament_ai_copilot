@@ -1,5 +1,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { resolveRules } from "@/domain/rules";
+import type { ScoreKind, StandingsRules } from "@/domain/standings";
 import { createClient } from "@/lib/supabase/server";
 
 export type PublicTournament = {
@@ -13,12 +15,16 @@ export type PublicTournament = {
   pools: { id: string; name: string; teams: { id: string; name: string }[] }[];
   unassignedTeams: { id: string; name: string }[];
   fields: { id: string; name: string }[];
+  // how the standings are computed for this tournament (the sport's rules, completed by the tournament); null if unreadable
+  standings: { rules: StandingsRules; kind: ScoreKind } | null;
   matches: {
     id: string;
     poolId: string | null;
     fieldName: string | null;
     teamA: string;
     teamB: string;
+    teamAId: string;
+    teamBId: string;
     startsAt: string;
     endsAt: string;
     status: "scheduled" | "in_progress" | "done" | "cancelled";
@@ -34,7 +40,7 @@ export async function getPublicTournament(slug: string, client?: SupabaseClient)
 
   const { data: t } = await supabase
     .from("tournaments")
-    .select("id, slug, name, starts_at, venue, status, disciplines(name)")
+    .select("id, slug, name, starts_at, venue, status, rules, disciplines(name, default_rules)")
     .eq("slug", slug)
     .maybeSingle();
   if (!t) return null;
@@ -56,6 +62,18 @@ export async function getPublicTournament(slug: string, client?: SupabaseClient)
   const fieldName = new Map((fields.data ?? []).map((x) => [x.id as string, x.name as string]));
   const discipline = Array.isArray(t.disciplines) ? t.disciplines[0] : t.disciplines;
 
+  let standings: PublicTournament["standings"] = null;
+  try {
+    const rules = resolveRules(discipline?.default_rules, t.rules);
+    const scoring = rules.scoring as { type?: unknown } | undefined;
+    standings = {
+      rules: { win: rules.standings.win, draw: rules.standings.draw, loss: rules.standings.loss, tiebreakers: rules.standings.tiebreakers },
+      kind: scoring?.type === "sets" ? "sets" : "score",
+    };
+  } catch {
+    // incomplete rules: no standings (the schedule and the teams are still shown)
+  }
+
   return {
     id: t.id,
     slug: t.slug,
@@ -71,12 +89,15 @@ export async function getPublicTournament(slug: string, client?: SupabaseClient)
     })),
     unassignedTeams: teamRows.filter((x) => !x.pool_id).map((x) => ({ id: x.id, name: x.name })),
     fields: fields.data ?? [],
+    standings,
     matches: (matches.data ?? []).map((m) => ({
       id: m.id,
       poolId: m.pool_id,
       fieldName: m.field_id ? (fieldName.get(m.field_id) ?? null) : null,
       teamA: teamName.get(m.team_a) ?? "À déterminer",
       teamB: teamName.get(m.team_b) ?? "À déterminer",
+      teamAId: m.team_a,
+      teamBId: m.team_b,
       startsAt: m.starts_at,
       endsAt: m.ends_at,
       status: m.status,

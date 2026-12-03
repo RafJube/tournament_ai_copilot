@@ -14,3 +14,6 @@ export type Match = {
 };
 
 export type Pair = readonly [string, string];
+
+// A match in progress or finished is frozen: its teams, pool, field and times can no longer change.
+export const isStartedMatch = (status: string): boolean => status === "in_progress" || status === "done";

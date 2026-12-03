@@ -1,0 +1,313 @@
+"use client";
+
+import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  closestCorners,
+  pointerWithin,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DragStartEvent,
+} from "@dnd-kit/core";
+import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { useRouter } from "next/navigation";
+import { useRef, useState, useTransition, type ReactNode } from "react";
+import { containerOf, containersFromTeams, layoutVersion, moveTeam, sameLayout, toLayoutItems, UNASSIGNED, type Containers } from "@/domain/poolsLayout";
+import type { LayoutResult } from "@/app/organizer/[id]/pools/actions";
+
+type Team = { id: string; name: string; pool_id: string | null; pool_position: number | null };
+type Pool = { id: string; name: string };
+
+export type PoolsBoardLabels = {
+  hint: string;
+  unassigned: string;
+  emptyPool: string;
+  handle: string;
+  keyboardHelp: string;
+  saving: string;
+  saved: string;
+  invalid: string;
+  stale: string;
+  generic: string;
+  picked: string;
+  movedOver: string;
+  movedInto: string;
+  dropped: string;
+  cancelled: string;
+  teams: string;
+  moveTo: string;
+  matchesExist: string;
+  locked: string;
+};
+
+type Props = {
+  tournamentId: string;
+  pools: Pool[];
+  teams: Team[];
+  locked: boolean;
+  labels: PoolsBoardLabels;
+  save: (input: unknown) => Promise<LayoutResult>;
+};
+
+// The drop target is what is UNDER THE POINTER (a team, or the empty part of a pool, or the "no pool" strip).
+// "closestCorners" alone picked the card nearest to the corners of the dragged team, so dropping on an empty or
+// distant zone landed in another pool. The keyboard has no pointer: it falls back to the nearest corners.
+const collisionDetection: CollisionDetection = (args) => {
+  const underPointer = pointerWithin(args);
+  return underPointer.length > 0 ? underPointer : closestCorners(args);
+};
+
+const fill = (text: string, values: Record<string, string | number>) =>
+  Object.entries(values).reduce((acc, [key, value]) => acc.replace(`{${key}}`, String(value)), text);
+
+// Presentation only (also used by the drag overlay, which must NOT register a second sortable item).
+function TeamCardView({
+  name, position, locked, handleLabel, handleProps, dimmed = false, floating = false, controls,
+}: {
+  name: string; position: number; locked: boolean; handleLabel: string;
+  handleProps?: Record<string, unknown>; dimmed?: boolean; floating?: boolean; controls?: ReactNode;
+}) {
+  return (
+    <div className={`flex flex-wrap items-center gap-2 rounded-lg border bg-background p-2 text-sm ${dimmed ? "opacity-40" : ""} ${floating ? "shadow-lg" : ""}`}>
+      {/* the handle alone starts a drag: the rest of the card keeps scrolling the page on a phone */}
+      <button
+        type="button"
+        aria-label={fill(handleLabel, { team: name })}
+        disabled={locked}
+        className="flex size-8 shrink-0 touch-none items-center justify-center rounded-md border text-muted-foreground enabled:cursor-grab enabled:hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
+        {...handleProps}
+      >
+        <span aria-hidden>⋮⋮</span>
+      </button>
+      <span className="w-5 shrink-0 text-xs text-muted-foreground">{position}.</span>
+      <span className="min-w-0 flex-1 break-words font-medium">{name}</span>
+      {controls ? <div className="flex w-full items-center gap-2 pl-10">{controls}</div> : null}
+    </div>
+  );
+}
+
+type Option = { id: string; title: string };
+
+// Moving a team to another pool without dragging (touch pads, accessibility, any browser where dragging misbehaves).
+function MoveControls({
+  name, container, options, locked, labels, onMove,
+}: {
+  name: string; container: string; options: Option[]; locked: boolean; labels: PoolsBoardLabels; onMove: (target: string) => void;
+}) {
+  return (
+    <>
+      <select
+        aria-label={fill(labels.moveTo, { team: name })}
+        value={container}
+        disabled={locked}
+        onChange={(event) => onMove(event.target.value)}
+        className="h-8 min-w-0 flex-1 rounded-md border bg-background px-2 text-xs disabled:opacity-40"
+      >
+        {options.map((option) => (
+          <option key={option.id} value={option.id}>
+            {option.title}
+          </option>
+        ))}
+      </select>
+    </>
+  );
+}
+
+function SortableTeam({ id, name, position, locked, handleLabel, controls }: { id: string; name: string; position: number; locked: boolean; handleLabel: string; controls: ReactNode }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id, disabled: locked });
+  return (
+    <li ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition }}>
+      <TeamCardView name={name} position={position} locked={locked} handleLabel={handleLabel} handleProps={{ ...attributes, ...listeners }} dimmed={isDragging} controls={controls} />
+    </li>
+  );
+}
+
+function PoolColumn({ id, title, ids, names, locked, labels, options, onMove, muted = false }: {
+  id: string; title: string; ids: string[]; names: Map<string, string>; locked: boolean; labels: PoolsBoardLabels;
+  options: Option[]; onMove: (teamId: string, target: string) => void; muted?: boolean;
+}) {
+  const { setNodeRef, isOver } = useDroppable({ id });
+  return (
+    <section
+      ref={setNodeRef}
+      aria-label={title}
+      className={`flex flex-col gap-2 rounded-lg border p-3 ${muted ? "border-dashed bg-muted/30" : "min-h-24"} ${isOver && !locked ? "bg-muted" : ""}`}
+    >
+      <header className="flex items-baseline justify-between gap-2">
+        <h3 className={muted ? "text-sm font-medium text-muted-foreground" : "font-medium"}>{title}</h3>
+        <span className="text-xs text-muted-foreground">{fill(labels.teams, { count: ids.length })}</span>
+      </header>
+      <SortableContext items={ids} strategy={verticalListSortingStrategy} disabled={locked}>
+        <ul className="flex flex-col gap-2">
+          {ids.map((teamId, index) => (
+            <SortableTeam
+              key={teamId}
+              id={teamId}
+              name={names.get(teamId) ?? "?"}
+              position={index + 1}
+              locked={locked}
+              handleLabel={labels.handle}
+              controls={
+                <MoveControls
+                  name={names.get(teamId) ?? "?"}
+                  container={id}
+                  options={options}
+                  locked={locked}
+                  labels={labels}
+                  onMove={(target) => onMove(teamId, target)}
+                />
+              }
+            />
+          ))}
+        </ul>
+      </SortableContext>
+      {ids.length === 0 ? <p className="rounded-md border border-dashed p-3 text-center text-xs text-muted-foreground">{labels.emptyPool}</p> : null}
+    </section>
+  );
+}
+
+export function PoolsBoard({ tournamentId, pools, teams, locked, labels, save }: Props) {
+  const [containers, setContainers] = useState<Containers>(() =>
+    containersFromTeams(pools.map((p) => p.id), teams),
+  );
+  // the layout the server is believed to hold: sent with every change, refused if the server has moved on
+  const [savedVersion, setSavedVersion] = useState(() => layoutVersion(containersFromTeams(pools.map((p) => p.id), teams)));
+  const busy = useRef(false); // one save at a time: a second move waits until the first one is settled
+  const router = useRouter();
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [pending, startTransition] = useTransition();
+
+  const names = new Map(teams.map((team) => [team.id, team.name]));
+  const titles = new Map<string, string>([[UNASSIGNED, labels.unassigned], ...pools.map((p): [string, string] => [p.id, p.name])]);
+
+  const options: Option[] = [...pools.map((p) => ({ id: p.id, title: p.name })), { id: UNASSIGNED, title: labels.unassigned }];
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  const nameOf = (id: unknown) => names.get(String(id)) ?? titles.get(String(id)) ?? String(id);
+
+  function onDragStart(event: DragStartEvent) {
+    setActiveId(String(event.active.id));
+    setMessage(null);
+  }
+
+  function onDragEnd(event: DragEndEvent) {
+    setActiveId(null);
+    const { active, over } = event;
+    if (!over || locked) return;
+    const teamId = String(active.id);
+    const overId = String(over.id);
+
+    // dropped on a pool: at the end of it; dropped on a team: at that team's place
+    let target: string | null;
+    let index: number;
+    if (overId in containers) {
+      target = overId;
+      index = containers[overId].length;
+    } else {
+      target = containerOf(containers, overId);
+      index = target === null ? 0 : containers[target].indexOf(overId);
+    }
+    if (target === null) return;
+
+    commit(moveTeam(containers, teamId, target, index));
+  }
+
+  // move made with the menu (no dragging): the team goes to the end of the chosen pool
+  function moveToContainer(teamId: string, target: string) {
+    if (locked || !(target in containers)) return;
+    commit(moveTeam(containers, teamId, target, containers[target].length));
+  }
+
+  // one path for every kind of move: instant feedback, then the server decides, and the old layout comes back on refusal
+  function commit(next: Containers) {
+    const previous = containers;
+    if (sameLayout(previous, next) || busy.current) return;
+    busy.current = true;
+
+    setContainers(next); // instant feedback, then the server decides
+    setMessage({ kind: "ok", text: labels.saving });
+    startTransition(async () => {
+      let result: Awaited<ReturnType<typeof save>>;
+      try {
+        result = await save({ tournamentId, expected: savedVersion, items: toLayoutItems(next) });
+      } catch {
+        // the call itself failed (network, server error): go back and say so, never fail silently
+        busy.current = false;
+        setContainers(previous);
+        setMessage({ kind: "error", text: labels.generic });
+        return;
+      }
+      busy.current = false;
+      if (result.ok) {
+        setSavedVersion(layoutVersion(next));
+        setMessage({ kind: "ok", text: labels.saved });
+      } else if (result.error === "stale") {
+        // the screen was out of date: nothing was written; reload the real layout instead of overwriting it
+        setContainers(previous);
+        setMessage({ kind: "error", text: labels.stale });
+        router.refresh();
+      } else {
+        setContainers(previous); // nothing was changed on the server: go back to what it holds
+        setMessage({ kind: "error", text: result.error === "matchesExist" ? labels.matchesExist : result.error === "invalid" ? labels.invalid : labels.generic });
+      }
+    });
+  }
+
+  const announcements = {
+    onDragStart: ({ active }: { active: { id: unknown } }) => fill(labels.picked, { team: nameOf(active.id) }),
+    onDragOver: ({ active, over }: { active: { id: unknown }; over: { id: unknown } | null }) =>
+      over ? fill(String(over.id) in containers ? labels.movedInto : labels.movedOver, { team: nameOf(active.id), over: nameOf(over.id) }) : undefined,
+    onDragEnd: ({ active }: { active: { id: unknown } }) => fill(labels.dropped, { team: nameOf(active.id) }),
+    onDragCancel: () => labels.cancelled,
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-sm text-muted-foreground">{locked ? labels.locked : labels.hint}</p>
+      {!locked ? <p className="sr-only">{labels.keyboardHelp}</p> : null}
+      {/* result of the last move, ABOVE the board so that it is seen */}
+      <p role="status" aria-live="polite" className={`min-h-5 text-sm ${message?.kind === "error" ? "font-medium text-destructive" : "text-muted-foreground"}`}>
+        {pending && !message ? labels.saving : (message?.text ?? "")}
+      </p>
+      <DndContext
+        id={`pools-board-${tournamentId}`}
+        sensors={sensors}
+        collisionDetection={collisionDetection}
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
+        onDragCancel={() => setActiveId(null)}
+        accessibility={{ announcements, screenReaderInstructions: { draggable: labels.keyboardHelp } }}
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          {pools.map((pool) => (
+            <PoolColumn key={pool.id} id={pool.id} title={pool.name} ids={containers[pool.id] ?? []} names={names} locked={locked} labels={labels} options={options} onMove={moveToContainer} />
+          ))}
+        </div>
+        {/* not a pool: a holding area under the pools for teams that have none */}
+        <PoolColumn id={UNASSIGNED} title={labels.unassigned} ids={containers[UNASSIGNED] ?? []} names={names} locked={locked} labels={labels} options={options} onMove={moveToContainer} muted />
+        <DragOverlay>
+          {activeId ? (
+            <TeamCardView
+              name={names.get(activeId) ?? "?"}
+              position={(containers[containerOf(containers, activeId) ?? UNASSIGNED] ?? []).indexOf(activeId) + 1}
+              locked={false}
+              handleLabel={labels.handle}
+              floating
+            />
+          ) : null}
+        </DragOverlay>
+      </DndContext>
+    </div>
+  );
+}

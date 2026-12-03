@@ -1,16 +1,18 @@
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { z } from "zod";
-import { detectConflicts, type Conflict } from "@/domain";
+import { detectConflicts, isStartedMatch, type Conflict } from "@/domain";
 import { OrganizerNav } from "@/components/organizer/organizer-nav";
 import { Button } from "@/components/ui/button";
 import { requireTournamentRole } from "@/lib/auth/guards";
 import { formatTime } from "@/lib/format";
 import { getI18n } from "@/lib/i18n/server";
 import { loadPlanning, toDomainMatch } from "@/lib/organizer/load";
+import { FormatSummary } from "@/components/organizer/format-summary";
 import { FormatSyncNotice } from "@/components/organizer/format-sync";
 import { toVenueDateTimeInput } from "@/lib/time";
-import { clearScheduleAction, generateScheduleAction, setMatchCancelledAction, updateMatchAction } from "./actions";
+import { SortableSchedule } from "@/components/organizer/sortable-schedule";
+import { clearScheduleAction, generateScheduleAction, reorderSchedule, setMatchCancelledAction, updateMatchAction } from "./actions";
 
 export default function SchedulePage({ params, searchParams }: PageProps<"/organizer/[id]/schedule">) {
   return (
@@ -58,6 +60,7 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
         <h1 className="text-xl font-semibold">{t.planning.schedule.title}</h1>
         <p className="text-sm text-muted-foreground">{tournament.name}</p>
       </header>
+      <FormatSummary tournamentId={id} planning={planning} />
       <FormatSyncNotice tournamentId={id} planning={planning} />
 
       {errorKey ? (
@@ -91,43 +94,58 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
       {!hasMatches ? (
         <p className="text-sm text-muted-foreground">{t.planning.schedule.none}</p>
       ) : (
-        <ul className="flex flex-col gap-3">
-          {matches.map((m) => {
+        <SortableSchedule
+          key={matches.map((m) => `${m.id}:${m.field_id ?? ""}:${m.starts_at}:${m.status}`).join(",")}
+          tournamentId={id}
+          reorder={reorderSchedule}
+          labels={t.planning.schedule.reorder}
+          items={matches.map((m) => {
             const cancelled = m.status === "cancelled";
-            return (
-              <li key={m.id} className={`flex flex-col gap-2 rounded-lg border p-3 ${cancelled ? "opacity-60" : ""}`}>
-                <div>
-                  <p className="text-xs text-muted-foreground">{m.pool_id ? poolName.get(m.pool_id) : t.tournament.unassigned}</p>
-                  <p className={`font-medium ${cancelled ? "line-through" : ""}`}>
-                    {teamName.get(m.team_a) ?? "?"} <span className="text-muted-foreground">vs</span> {teamName.get(m.team_b) ?? "?"}
-                  </p>
+            const frozen = isStartedMatch(m.status); // in progress or finished: nothing can change any more
+            const a = teamName.get(m.team_a) ?? "?";
+            const b = teamName.get(m.team_b) ?? "?";
+            return {
+              id: m.id,
+              movable: m.status === "scheduled",
+              summary: `${a} / ${b}`,
+              content: (
+                <div className={`flex flex-col gap-2 rounded-lg border p-3 ${cancelled ? "opacity-60" : ""}`}>
+                  <div>
+                    <p className="text-xs text-muted-foreground">
+                      {formatTime(m.starts_at, locale)} · {fields.find((f) => f.id === m.field_id)?.name ?? t.planning.schedule.noField} · {m.pool_id ? poolName.get(m.pool_id) : t.tournament.unassigned}
+                      {frozen ? <span className="ml-2 rounded-full border px-2 py-0.5 font-medium text-foreground">{t.tournament.matchStatus[m.status]}</span> : null}
+                    </p>
+                    <p className={`font-medium ${cancelled ? "line-through" : ""}`}>
+                      {a} <span className="text-muted-foreground">vs</span> {b}
+                    </p>
+                  </div>
+                  <form action={updateMatchAction} className="flex flex-wrap items-end gap-2">
+                    <input type="hidden" name="tournamentId" value={id} />
+                    <input type="hidden" name="matchId" value={m.id} />
+                    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                      {t.planning.schedule.field}
+                      <select name="fieldId" defaultValue={m.field_id ?? ""} disabled={frozen} className={selectClass}>
+                        <option value="">{t.planning.schedule.noField}</option>
+                        {fields.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                      {t.planning.schedule.start}
+                      <input type="datetime-local" name="start" required defaultValue={toVenueDateTimeInput(m.starts_at)} disabled={frozen} className={inputClass} />
+                    </label>
+                    <Button type="submit" size="sm" variant="outline" disabled={frozen}>{t.planning.schedule.save}</Button>
+                  </form>
+                  <form action={setMatchCancelledAction}>
+                    <input type="hidden" name="tournamentId" value={id} />
+                    <input type="hidden" name="matchId" value={m.id} />
+                    <input type="hidden" name="cancel" value={cancelled ? "false" : "true"} />
+                    <Button type="submit" size="sm" variant="ghost" disabled={frozen}>{cancelled ? t.planning.schedule.reinstate : t.planning.schedule.cancelMatch}</Button>
+                  </form>
                 </div>
-                <form action={updateMatchAction} className="flex flex-wrap items-end gap-2">
-                  <input type="hidden" name="tournamentId" value={id} />
-                  <input type="hidden" name="matchId" value={m.id} />
-                  <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-                    {t.planning.schedule.field}
-                    <select name="fieldId" defaultValue={m.field_id ?? ""} className={selectClass}>
-                      <option value="">{t.planning.schedule.noField}</option>
-                      {fields.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-                    </select>
-                  </label>
-                  <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-                    {t.planning.schedule.start}
-                    <input type="datetime-local" name="start" required defaultValue={toVenueDateTimeInput(m.starts_at)} className={inputClass} />
-                  </label>
-                  <Button type="submit" size="sm" variant="outline">{t.planning.schedule.save}</Button>
-                </form>
-                <form action={setMatchCancelledAction}>
-                  <input type="hidden" name="tournamentId" value={id} />
-                  <input type="hidden" name="matchId" value={m.id} />
-                  <input type="hidden" name="cancel" value={cancelled ? "false" : "true"} />
-                  <Button type="submit" size="sm" variant="ghost">{cancelled ? t.planning.schedule.reinstate : t.planning.schedule.cancelMatch}</Button>
-                </form>
-              </li>
-            );
+              ),
+            };
           })}
-        </ul>
+        />
       )}
     </>
   );
