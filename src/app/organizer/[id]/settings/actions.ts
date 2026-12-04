@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireTournamentRole } from "@/lib/auth/guards";
 import { createClient } from "@/lib/supabase/server";
+import { parseRoundsForm } from "@/lib/tournaments/roundsForm";
 import { canEditTournament, isFormatLocked, settingsSchema, updateErrorKey, updateTournamentSchema } from "@/lib/tournaments/schemas";
 
 export async function updateTournamentSettings(formData: FormData) {
@@ -82,8 +83,17 @@ export async function updateTournamentDetails(formData: FormData) {
   const { data: isAdmin } = await supabase.rpc("is_platform_admin");
   if (!canEditTournament(current.status, isAdmin === true)) redirect(`${base}?editError=notDraft`);
 
-  // only the break changes inside the rules: pool count and the rest are kept
-  const rules = { ...(isPlainObject(current.rules) ? current.rules : {}), break_minutes: input.breakMinutes };
+  // inside the rules only the break and the final phase change: pool count and the rest are kept
+  const currentRules = isPlainObject(current.rules) ? current.rules : {};
+  const poolCount = typeof currentRules.pool_count === "number" ? currentRules.pool_count : 1;
+  // the rounds (number, type of each, qualifiers...): validated here (a bracket is the last round, round 1 is pools)
+  const roundsForm = parseRoundsForm(formData, poolCount);
+  if (roundsForm.ok === false) redirect(`${base}?editError=roundsInvalid`);
+  const rules = {
+    ...currentRules,
+    break_minutes: input.breakMinutes,
+    ...(roundsForm.ok === true ? { rounds: roundsForm.rounds } : {}),
+  };
   const changes = {
     name: input.name,
     discipline_id: input.disciplineId,
@@ -109,4 +119,28 @@ export async function updateTournamentDetails(formData: FormData) {
 
   revalidatePath(base);
   redirect(`${base}?saved=1`);
+}
+
+// Deletes the tournament and everything in it (teams, pools, matches, fields...: cascade). Platform admin only (RLS tournaments_delete);
+// the name must be typed again, re-checked here.
+const deleteSchema = z.object({ tournamentId: z.guid(), confirmName: z.string().max(200) });
+export async function deleteTournament(formData: FormData) {
+  const parsed = deleteSchema.safeParse({ tournamentId: formData.get("tournamentId") ?? undefined, confirmName: formData.get("confirmName") ?? "" });
+  if (!parsed.success) redirect("/dashboard");
+  const { tournamentId, confirmName } = parsed.data;
+  const base = `/organizer/${tournamentId}/settings`;
+  await requireTournamentRole(tournamentId, "organizer");
+
+  const supabase = await createClient();
+  const { data: isAdmin } = await supabase.rpc("is_platform_admin");
+  if (isAdmin !== true) redirect(`${base}?error=deleteForbidden`);
+  const { data: current } = await supabase.from("tournaments").select("name, slug").eq("id", tournamentId).maybeSingle();
+  if (!current) redirect("/dashboard");
+  if (confirmName.trim() !== current.name.trim()) redirect(`${base}?error=deleteName`);
+
+  const { data, error } = await supabase.from("tournaments").delete().eq("id", tournamentId).select("id");
+  if (error || !data || data.length !== 1) redirect(`${base}?error=deleteFailed`);
+
+  revalidatePath("/", "layout");
+  redirect("/dashboard?deleted=1");
 }

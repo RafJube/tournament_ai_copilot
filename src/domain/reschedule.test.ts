@@ -497,3 +497,97 @@ describe("compactRemaining (regenerate what remains, earliest moment, no grid)",
     expect(compactRemaining([match("n", "a", "b", "f1", at(9))], { fieldIds: [], notBefore: at(9) })).toEqual({ ok: false, reason: "no_field" });
   });
 });
+
+// ---- a later round depends on the matches it needs: it never comes before they end -------------------------------------------
+// round 1: two quarter-finals q1 (field f1, 9:00) and q2 (field f2, 9:00); round 2: the final f (winners of q1 and q2), after both.
+describe("dependencies between matches (a later round)", () => {
+  const withDeps = (finalStart: Date, extra: Partial<Match> = {}): Match[] => [
+    match("q1", "a", "b", "f1", at(9)),
+    match("q2", "c", "d", "f2", at(9)),
+    { ...match("final", "ref:win:1", "ref:win:2", "f1", finalStart), after: ["q1", "q2"], ...extra },
+  ];
+
+  it("flags a match that starts before a match it depends on has ended", () => {
+    const conflicts = detectConflicts(withDeps(at(9, 10)));
+    // one conflict for the match, however many matches it waits for
+    expect(conflicts.filter((c) => c.type === "dependency")).toEqual([{ type: "dependency", matchId: "final", dependsOn: "q1" }]);
+    expect(detectConflicts(withDeps(at(9, 30))).filter((c) => c.type === "dependency")).toEqual([]);
+  });
+
+  it("compactRemaining never pulls the final before the matches it needs, even with a free field", () => {
+    // q1 is late (10:00): the final waits for it although f2 is free from 9:30
+    const matches = [match("q1", "a", "b", "f1", at(10)), match("q2", "c", "d", "f2", at(9)), { ...match("final", "ref:1", "ref:2", "f2", at(10, 40)), after: ["q1", "q2"] }];
+    const r = compactRemaining(matches, { fieldIds: ["f1", "f2"], notBefore: at(8), breakMinutes: 0 });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const get = (id: string) => r.matches.find((m) => m.id === id)!;
+    expect(get("final").startsAt.getTime()).toBeGreaterThanOrEqual(get("q1").endsAt.getTime());
+    expect(get("final").startsAt.getTime()).toBeGreaterThanOrEqual(get("q2").endsAt.getTime());
+  });
+
+  it("compactRemaining puts a dependency before its dependent even when the list has them the other way round", () => {
+    // the final is listed first (it starts first in the data): it is still placed after both quarter-finals
+    const matches = [{ ...match("final", "ref:1", "ref:2", "f1", at(9)), after: ["q1", "q2"] }, match("q1", "a", "b", "f1", at(9, 40)), match("q2", "c", "d", "f2", at(9, 40))];
+    const r = compactRemaining(matches, { fieldIds: ["f1", "f2"], notBefore: at(8), breakMinutes: 10 });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const get = (id: string) => r.matches.find((m) => m.id === id)!;
+    expect(get("final").startsAt.getTime()).toBeGreaterThanOrEqual(get("q1").endsAt.getTime() + 10 * 60_000);
+    expect(detectConflicts(r.matches).filter((c) => c.type === "dependency")).toEqual([]);
+  });
+
+  it("a field becomes unavailable: the match moved to later pushes its dependent after it", () => {
+    // q2 sits on f2 (unavailable): it goes to f1 after q1 (9:40); the final, fixed at 9:40 on f1, must follow q2
+    const matches = [match("q1", "a", "b", "f1", at(9)), match("q2", "c", "d", "f2", at(9)), { ...match("final", "ref:1", "ref:2", "f1", at(9, 40)), after: ["q1", "q2"] }];
+    const r = relocateOffFields(matches, { fieldIds: ["f1"], strideMinutes: 40, breakMinutes: 10 });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const get = (id: string) => r.matches.find((m) => m.id === id)!;
+    expect(get("q2").fieldId).toBe("f1");
+    expect(get("final").startsAt.getTime()).toBeGreaterThanOrEqual(get("q2").endsAt.getTime() + 10 * 60_000);
+    expect(r.movedIds).toContain("final");
+    expect(detectConflicts(r.matches, { unavailableFieldIds: ["f2"] })).toEqual([]);
+  });
+
+  it("drag and drop: a match cannot be dropped before the matches it depends on", () => {
+    const matches = withDeps(at(9, 40));
+    // the final is dragged to the very front: it is placed after both quarter-finals anyway or the move is refused, never before
+    const r = rescheduleInOrder(matches, ["final", "q1", "q2"], { fieldIds: ["f1", "f2"], strideMinutes: 40, breakMinutes: 0 });
+    if (r.ok) {
+      const get = (id: string) => r.matches.find((m) => m.id === id)!;
+      expect(get("final").startsAt.getTime()).toBeGreaterThanOrEqual(Math.max(get("q1").endsAt.getTime(), get("q2").endsAt.getTime()));
+    } else {
+      expect(r.reason).toBe("dependency");
+    }
+  });
+});
+
+describe("the order of the rounds comes first", () => {
+  // round 1: four pool matches on two fields; round 2: one match that waits for the WHOLE first round
+  const round1 = () => [
+    match("p1", "a", "b", "f1", at(9)), match("p2", "c", "d", "f2", at(9)),
+    match("p3", "a", "c", "f1", at(9, 40)), match("p4", "b", "d", "f2", at(9, 40)),
+  ];
+  const all = ["p1", "p2", "p3", "p4"];
+  const second = (start: Date): Match => ({ ...match("t2", "ref:1", "ref:2", "f1", start), after: all });
+  const end = (ms: Match[], ids: string[]) => Math.max(...ms.filter((m) => ids.includes(m.id)).map((m) => m.endsAt.getTime()));
+
+  it("a field becomes unavailable: the first round takes longer and the second round follows its LAST match", () => {
+    const r = relocateOffFields([...round1(), second(at(10, 20))], { fieldIds: ["f1"], strideMinutes: 40, breakMinutes: 10 });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const t2 = r.matches.find((m) => m.id === "t2")!;
+    // the first round now ends well after 10:20 (one field): the second round starts after that end and the break
+    expect(end(r.matches, all)).toBeGreaterThan(at(11).getTime());
+    expect(t2.startsAt.getTime()).toBeGreaterThanOrEqual(end(r.matches, all) + 10 * 60_000);
+  });
+
+  it("regenerate what remains: the second round starts after the end of the whole first round", () => {
+    // the second round was (wrongly) placed in the middle of the first one
+    const r = compactRemaining([...round1(), second(at(9, 20))], { fieldIds: ["f1", "f2"], notBefore: at(8), breakMinutes: 10 });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const t2 = r.matches.find((m) => m.id === "t2")!;
+    expect(t2.startsAt.getTime()).toBeGreaterThanOrEqual(end(r.matches, all) + 10 * 60_000);
+  });
+});

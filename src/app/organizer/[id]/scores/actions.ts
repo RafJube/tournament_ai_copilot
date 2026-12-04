@@ -6,6 +6,7 @@ import { z } from "zod";
 import { entryConfig, maxSets, parseCount, resolveRules, validateEntry } from "@/domain";
 import { requireTournamentRole } from "@/lib/auth/guards";
 import { loadPlanning } from "@/lib/organizer/load";
+import { resolveReferencesQuietly } from "@/lib/organizer/rounds";
 
 // scores are entered on the merged "Les matchs" page (/schedule)
 const base = (id: string) => `/organizer/${id}/schedule`;
@@ -36,6 +37,8 @@ export async function saveResultAction(formData: FormData) {
   const { data: row } = await supabase.from("tournaments").select("status").eq("id", tournamentId).maybeSingle();
   if (!row || row.status === "draft") fail(tournamentId, "draft", matchId);
   if (match!.status === "cancelled") fail(tournamentId, "cancelled", matchId);
+  // a match of a later round waits for its teams: nothing can be started or entered before they are known
+  if (match!.team_a === null || match!.team_b === null) fail(tournamentId, "teamsUnknown", matchId);
   // a forfeited match is settled (the database refuses it too); the column exists once migration 0014 is applied
   const forfeit = await supabase.from("matches").select("forfeit_team_id").eq("id", matchId).maybeSingle();
   if (forfeit.data?.forfeit_team_id) fail(tournamentId, "forfeited", matchId);
@@ -58,7 +61,8 @@ export async function saveResultAction(formData: FormData) {
       parseCount(formData.get(`set${i + 1}a`)),
       parseCount(formData.get(`set${i + 1}b`)),
     ] as const);
-    const result = validateEntry(cfg, { scoreA: parseCount(formData.get("scoreA")), scoreB: parseCount(formData.get("scoreB")), sets }, intent === "finish");
+    // final phase: somebody has to win (no draw, whatever the sport allows in the pools)
+    const result = validateEntry(match!.stage === "knockout" ? { ...cfg, allowDraw: false } : cfg, { scoreA: parseCount(formData.get("scoreA")), scoreB: parseCount(formData.get("scoreB")), sets }, intent === "finish");
     if (!result.ok) return fail(tournamentId, result.error, matchId);
     update = {
       status: intent === "finish" ? "done" : "in_progress",
@@ -78,6 +82,8 @@ export async function saveResultAction(formData: FormData) {
   if (error?.code === UNDEFINED_COLUMN) fail(tournamentId, "needMigration", matchId);
   if (error || !data || data.length !== 1) fail(tournamentId, "generic", matchId);
 
+  // a finished match may complete a pool or decide a bracket match: fill in the teams of the later rounds
+  if (intent === "finish") await resolveReferencesQuietly(tournamentId);
   revalidatePath(base(tournamentId));
   revalidatePath(`/t/${tournament!.slug}`);
   redirect(`${base(tournamentId)}?saved=${matchId}#match-${matchId}`);

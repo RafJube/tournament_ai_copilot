@@ -1,11 +1,13 @@
 import type { Query, SectionProps } from "./types";
 import { notFound } from "next/navigation";
-import { MAX_POOLS, isStartedMatch } from "@/domain";
+import { MAX_POOLS, isStartedMatch, missingTeamCount } from "@/domain";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { getI18n } from "@/lib/i18n/server";
 import { loadPlanning } from "@/lib/organizer/load";
+import { RoundsDetail } from "@/components/organizer/rounds-detail";
+import { loadRoundsOverview } from "@/lib/organizer/rounds";
 import { PoolsBoard } from "@/components/organizer/pools-board";
 import { clearScheduleFromPools, generatePools, saveTeamsLayout, savePoolCount } from "@/app/organizer/[id]/pools/actions";
 
@@ -21,13 +23,16 @@ export async function PoolsSection({ id, query: rawQuery, own }: SectionProps) {
   const rawCount = (tournament.rules as Record<string, unknown> | null)?.pool_count;
   const poolCount = typeof rawCount === "number" && rawCount >= 1 ? rawCount : 1;
   const accepted = teams.filter((team) => team.status === "accepted");
+  const missing = missingTeamCount(tournament.capacity, accepted.filter((team) => !team.is_placeholder).length);
   const locked = matches.length > 0;
   const started = matches.some((m) => isStartedMatch(m.status)); // played or under way: the schedule can no longer be deleted
   const poolsKey = pools.map((p) => p.id).join(",");
+  const overview = await loadRoundsOverview(planning);
+  const multiRound = overview.plan.length > 1;
 
   return (
     <>
-
+      {multiRound ? <h2 className="font-display text-2xl font-bold">{t.planning.finals.roundTitle.replace("{n}", "1")} · {t.planning.finals.tourPools}</h2> : null}
       {errorKey ? (
         <p role="alert" className="rounded-lg border border-destructive/50 p-3 text-sm text-destructive">{t.planning.errors[errorKey]}</p>
       ) : null}
@@ -65,7 +70,10 @@ export async function PoolsSection({ id, query: rawQuery, own }: SectionProps) {
       <form action={generatePools} className="flex flex-col gap-2">
         <input type="hidden" name="tournamentId" value={id} />
         <p className="text-sm text-muted-foreground">{t.planning.pools.help}</p>
-        <div><Button type="submit" disabled={locked}>{t.planning.pools.generate}</Button></div>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" disabled={locked}>{t.planning.pools.generate}</Button>
+          {missing > 0 ? <Button type="submit" name="fill" value="empty" variant="outline" disabled={locked}>{t.planning.pools.generateFilled.replace("{missing}", String(missing)).replace("{capacity}", String(tournament.capacity))}</Button> : null}
+        </div>
       </form>
 
       {accepted.length === 0 ? (
@@ -81,6 +89,7 @@ export async function PoolsSection({ id, query: rawQuery, own }: SectionProps) {
           labels={{ ...t.planning.pools.board, matchesExist: t.planning.errors.matchesExist, locked: t.planning.pools.lockedHelp }}
         />
       )}
+      <RoundsDetail planning={planning} overview={overview} />
     </>
   );
 }

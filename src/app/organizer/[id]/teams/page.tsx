@@ -9,7 +9,7 @@ import { getI18n } from "@/lib/i18n/server";
 import { createClient } from "@/lib/supabase/server";
 import { TEAM_STATUSES } from "@/lib/teams/schemas";
 import { isFormatLocked } from "@/lib/tournaments/schemas";
-import { cancelForfeit, forfeitTeam, setTeamStatus } from "./actions";
+import { cancelForfeit, forfeitTeam, replaceEmptyTeam, setTeamStatus } from "./actions";
 
 export default function OrganizerTeamsPage({ params, searchParams }: PageProps<"/organizer/[id]/teams">) {
   return (
@@ -50,11 +50,11 @@ async function Content({
   const supabase = await createClient();
   const [{ data: tournament }, withForfeit] = await Promise.all([
     supabase.from("tournaments").select("name, slug, capacity, status").eq("id", id).maybeSingle(),
-    supabase.from("teams").select("id, name, contact_email, status, created_at, forfeited_at").eq("tournament_id", id).order("created_at"),
+    supabase.from("teams").select("id, name, contact_email, status, created_at, forfeited_at, pool_id, is_placeholder").eq("tournament_id", id).order("created_at"),
   ]);
   if (!tournament) notFound();
   // transitional: before migration 0014 the column does not exist
-  type TeamRow = { id: string; name: string; contact_email: string; status: string; created_at: string; forfeited_at?: string | null };
+  type TeamRow = { id: string; name: string; contact_email: string; status: string; created_at: string; forfeited_at?: string | null; pool_id?: string | null; is_placeholder?: boolean };
   let teams: TeamRow[] | null = withForfeit.data as TeamRow[] | null;
   if (withForfeit.error) {
     const plain = await supabase.from("teams").select("id, name, contact_email, status, created_at").eq("tournament_id", id).order("created_at");
@@ -67,7 +67,8 @@ async function Content({
   const forfeitCount = typeof query.forfeited === "string" && /^\d+$/.test(query.forfeited) ? Number(query.forfeited) : null;
 
   const rows = teams ?? [];
-  const accepted = rows.filter((team) => team.status === "accepted").length;
+  const accepted = rows.filter((team) => team.status === "accepted" && !team.is_placeholder).length; // the empty teams are not registrations
+  const emptyTeams = rows.filter((team) => team.is_placeholder);
   // pending first, then the rest
   const order = (s: string) => TEAM_STATUSES.indexOf(s as (typeof TEAM_STATUSES)[number]);
   const sorted = [...rows].sort((a, b) => (a.status === "pending" ? -1 : 0) - (b.status === "pending" ? -1 : 0) || order(a.status) - order(b.status));
@@ -132,18 +133,22 @@ async function Content({
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="break-words font-display text-xl font-semibold leading-tight">{team.name}</p>
-                  <p className="break-all text-sm text-muted-foreground">{team.contact_email}</p>
+                  {team.is_placeholder ? <p className="text-sm text-muted-foreground">{t.organizer.emptyTeamHint}</p> : <p className="break-all text-sm text-muted-foreground">{team.contact_email}</p>}
                 </div>
                 <span className="flex flex-wrap justify-end gap-1">
-                  <span className="rounded-full border px-2.5 py-0.5 text-xs font-semibold">
-                    {t.teams.status[team.status as keyof typeof t.teams.status]}
-                  </span>
+                  {team.is_placeholder ? (
+                    <span className="rounded-full border border-dashed px-2.5 py-0.5 text-xs font-semibold">{t.organizer.emptyBadge}</span>
+                  ) : (
+                    <span className="rounded-full border px-2.5 py-0.5 text-xs font-semibold">
+                      {t.teams.status[team.status as keyof typeof t.teams.status]}
+                    </span>
+                  )}
                   {team.forfeited_at ? (
                     <span className="rounded-full bg-destructive px-2.5 py-0.5 text-xs font-bold text-white">{t.organizer.forfeitBadge}</span>
                   ) : null}
                 </span>
               </div>
-              {started ? (
+              {team.is_placeholder ? null : started ? (
                 tournament.status === "running" && team.status === "accepted" && !team.forfeited_at ? (
                   <form action={forfeitTeam} className="flex flex-wrap items-center gap-3">
                     <input type="hidden" name="teamId" value={team.id} />
@@ -189,6 +194,16 @@ async function Content({
                 ) : null}
               </form>
               )}
+              {!started && !team.is_placeholder && !team.pool_id && team.status !== "rejected" && team.status !== "withdrawn" && emptyTeams.length > 0 ? (
+                <form action={replaceEmptyTeam} className="flex flex-wrap items-center gap-2">
+                  <input type="hidden" name="teamId" value={team.id} />
+                  <input type="hidden" name="tournamentId" value={id} />
+                  <select name="placeholderId" aria-label={t.organizer.replaceEmptyLabel} className="h-9 rounded-lg border bg-background px-2 text-sm">
+                    {emptyTeams.map((empty) => <option key={empty.id} value={empty.id}>{t.organizer.replaceEmptyLabel} {empty.name}</option>)}
+                  </select>
+                  <Button type="submit" size="sm" variant="outline">{t.organizer.replaceEmpty}</Button>
+                </form>
+              ) : null}
               </div>
             </li>
           ))}

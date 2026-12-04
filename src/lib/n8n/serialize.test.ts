@@ -4,13 +4,14 @@ import { normalizeName, serializeSchedule, serializeTeams, serializeTournamentLi
 
 const tournament: PublicTournament = {
   id: "t1", slug: "open-demo", name: "Open", startsAt: "2027-06-12T07:00:00Z", endsAt: null, showOverallRanking: false, venue: "Gymnase", status: "open", discipline: "Volleyball",
-  pools: [{ id: "p1", name: "Poule A", teams: [{ id: "a", name: "Les Mouettes" }, { id: "b", name: "Les Requins" }] }],
+  pools: [{ id: "p1", name: "Poule A", tour: 1, teams: [{ id: "a", name: "Les Mouettes" }, { id: "b", name: "Les Requins" }] }],
   unassignedTeams: [{ id: "c", name: "Les Hiboux" }],
   fields: [{ id: "f1", name: "Terrain 1" }],
   standings: null,
+  rounds: { plan: [], projected: [] },
   matches: [
-    { id: "m1", poolId: "p1", fieldName: "Terrain 1", teamA: "Les Mouettes", teamB: "Les Requins", teamAId: "a", teamBId: "b", startsAt: "2027-06-12T07:00:00Z", endsAt: "2027-06-12T07:45:00Z", status: "scheduled", scoreA: null, scoreB: null, sets: null, forfeitTeamId: null, delayMinutes: 0, finishedAt: null },
-    { id: "m2", poolId: "p1", fieldName: null, teamA: "Les Requins", teamB: "Les Hiboux", teamAId: "b", teamBId: "c", startsAt: "2027-06-12T08:00:00Z", endsAt: "2027-06-12T08:45:00Z", status: "done", scoreA: 2, scoreB: 1, sets: null, forfeitTeamId: null, delayMinutes: 0, finishedAt: null },
+    { id: "m1", poolId: "p1", tour: 1, stage: "pool", bracket: null, roundNo: null, slot: null, fieldName: "Terrain 1", teamA: "Les Mouettes", teamB: "Les Requins", teamAId: "a", teamBId: "b", sourceA: null, sourceB: null, startsAt: "2027-06-12T07:00:00Z", endsAt: "2027-06-12T07:45:00Z", status: "scheduled", scoreA: null, scoreB: null, sets: null, forfeitTeamId: null, delayMinutes: 0, finishedAt: null },
+    { id: "m2", poolId: "p1", tour: 1, stage: "pool", bracket: null, roundNo: null, slot: null, fieldName: null, teamA: "Les Requins", teamB: "Les Hiboux", teamAId: "b", teamBId: "c", sourceA: null, sourceB: null, startsAt: "2027-06-12T08:00:00Z", endsAt: "2027-06-12T08:45:00Z", status: "done", scoreA: 2, scoreB: 1, sets: null, forfeitTeamId: null, delayMinutes: 0, finishedAt: null },
   ],
 };
 

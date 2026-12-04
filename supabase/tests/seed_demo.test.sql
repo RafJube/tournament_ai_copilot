@@ -40,23 +40,33 @@ begin
     raise exception 'FAIL S3b: a break is under the sport minimum';
   end if;
 
-  -- FINISHED: 8 teams in 2 pools of 4 → 12 matches, all done, every score filled in, football scores (draws allowed)
+  -- FINISHED: 16 teams in 4 pools of 4 → 24 pool matches, then a final phase (2 brackets of 8: 7 matches each) → 38 matches, all done,
+  -- every score filled in, never a draw in a bracket
   select count(*) into n from public.teams where tournament_id = fin and status = 'accepted';
-  if n <> 8 then raise exception 'FAIL S4a: finished tournament teams (%)', n; end if;
-  select count(*) into n from public.matches where tournament_id = fin;
-  if n <> 12 then raise exception 'FAIL S4b: finished tournament should have 12 matches, found %', n; end if;
+  if n <> 16 then raise exception 'FAIL S4a: finished tournament teams (%)', n; end if;
+  select count(*) into n from public.matches where tournament_id = fin and stage = 'pool';
+  if n <> 24 then raise exception 'FAIL S4b: finished tournament should have 24 pool matches, found %', n; end if;
+  select count(*) into n from public.matches where tournament_id = fin and stage = 'knockout';
+  if n <> 14 then raise exception 'FAIL S4b2: finished tournament should have 14 bracket matches, found %', n; end if;
   if exists (select 1 from public.matches where tournament_id = fin and (status <> 'done' or score_a is null or score_b is null)) then
     raise exception 'FAIL S4c: a match of the finished tournament is not finished or has no score';
   end if;
-  if not exists (select 1 from public.matches where tournament_id = fin and score_a = score_b) and
-     not exists (select 1 from public.matches where tournament_id = fin and score_a <> score_b) then
-    raise exception 'FAIL S4d: scores look unusable';
+  if exists (select 1 from public.matches where tournament_id = fin and stage = 'knockout' and (score_a = score_b or team_a is null or team_b is null or source_a is null or source_b is null)) then
+    raise exception 'FAIL S4d: a bracket match has a draw, or an unknown team, or no source';
   end if;
   if (select max(starts_at) from public.matches where tournament_id = fin) > now() then raise exception 'FAIL S4e: the finished tournament is in the future'; end if;
+  -- the final phase has the two brackets, one champion each, and the bracket teams are the right ones: the 2 first of each pool in the main one
+  if (select rules -> 'rounds' ->> 'count' from public.tournaments where id = fin) <> '2' then raise exception 'FAIL S4f: the finished tournament must have 2 rounds'; end if;
+  if (select count(distinct bracket) from public.matches where tournament_id = fin and stage = 'knockout') <> 2 then raise exception 'FAIL S4g: expected 2 brackets'; end if;
+  if exists (
+    select 1 from public.matches m join public.teams t on t.id in (m.team_a, m.team_b)
+     where m.tournament_id = fin and m.stage = 'knockout' and m.round_no = 0 and ((m.bracket = 1 and t.pool_position > 1) or (m.bracket = 2 and t.pool_position < 2))
+  ) then raise exception 'FAIL S4h: a team is in the wrong bracket (main = the 2 first of each pool)'; end if;
+  if (select count(*) from public.matches where tournament_id = fin and stage = 'knockout' and round_no = 2) <> 2 then raise exception 'FAIL S4i: expected a final in each bracket'; end if;
 
   -- RUNNING: 12 teams in 3 pools of 4 → 18 matches, a mix of finished, in progress and to come; basket 3x3 never ends in a draw
-  select count(*) into n from public.matches where tournament_id = run;
-  if n <> 18 then raise exception 'FAIL S5a: running tournament should have 18 matches, found %', n; end if;
+  select count(*) into n from public.matches where tournament_id = run and stage = 'pool';
+  if n <> 18 then raise exception 'FAIL S5a: running tournament should have 18 pool matches, found %', n; end if;
   if not exists (select 1 from public.matches where tournament_id = run and status = 'done')
      or not exists (select 1 from public.matches where tournament_id = run and status = 'in_progress')
      or not exists (select 1 from public.matches where tournament_id = run and status = 'scheduled') then
@@ -72,6 +82,22 @@ begin
      or exists (select 1 from public.matches where tournament_id = run and status = 'scheduled' and starts_at <= now()) then
     raise exception 'FAIL S5e: statuses do not follow the clock';
   end if;
+
+  -- RUNNING, round 2: the bracket is planned from the start, teams to be determined (each side says where it comes from),
+  -- the rounds follow each other after the last pool match, and the first AI proposal is the chosen format
+  if (select rules -> 'rounds' ->> 'count' from public.tournaments where id = run) <> '2' then raise exception 'FAIL S5f: the running tournament must have 2 rounds'; end if;
+  select count(*) into n from public.matches where tournament_id = run and stage = 'knockout';
+  if n <> 7 then raise exception 'FAIL S5g: expected 7 bracket matches (4 quarter-finals, 2 semi-finals, 1 final), found %', n; end if;
+  -- the bracket is complete (8 teams, no bye): the 2 best 3rds are in it
+  if (select count(*) from public.matches where tournament_id = run and stage = 'knockout' and (source_a ->> 'k' = 'best' or source_b ->> 'k' = 'best')) <> 2 then raise exception 'FAIL S5g2: the bracket must hold the 2 best 3rds'; end if;
+  if exists (select 1 from public.matches where tournament_id = run and stage = 'knockout' and (status <> 'scheduled' or (team_a is not null and source_a is null) or (team_b is not null and source_b is null) or tour <> 2)) then
+    raise exception 'FAIL S5h: a bracket match is started, or has a team and no source';
+  end if;
+  if (select min(starts_at) from public.matches where tournament_id = run and stage = 'knockout') < (select max(ends_at) from public.matches where tournament_id = run and stage = 'pool') then
+    raise exception 'FAIL S5i: the bracket starts before the pools end';
+  end if;
+  select count(*) into n from public.format_proposal_requests where tournament_id = run and status = 'done' and chosen_index = 0 and jsonb_array_length(result -> 'accepted') = 3;
+  if n <> 1 then raise exception 'FAIL S5j: the running tournament must have its first AI proposal chosen (3 proposals stored)'; end if;
 
   -- OPEN: registrations in progress: 6 accepted, 1 pending, 1 waiting list; no pool, no match yet
   if (select count(*) filter (where status = 'accepted') from public.teams where tournament_id = opn) <> 6
@@ -101,7 +127,7 @@ begin
       join (select pool_id, count(*) k from public.teams where tournament_id in (fin, run) and pool_id is not null group by pool_id) t using (pool_id)
      where m.c <> t.k * (t.k - 1) / 2
   ) then raise exception 'FAIL S8c: a pool does not play a full round-robin'; end if;
-  if exists (select 1 from public.matches where tournament_id in (fin, run) group by tournament_id, least(team_a, team_b), greatest(team_a, team_b) having count(*) > 1) then
+  if exists (select 1 from public.matches where tournament_id in (fin, run) and stage = 'pool' and team_a is not null and team_b is not null group by tournament_id, least(team_a, team_b), greatest(team_a, team_b) having count(*) > 1) then
     raise exception 'FAIL S8d: the same pair meets twice';
   end if;
 

@@ -6,6 +6,7 @@ import { z } from "zod";
 import { validateProposal } from "@/domain/formatProposals";
 import { requireTournamentRole } from "@/lib/auth/guards";
 import {
+  applyWishPriority,
   buildProposalRequest,
   buildStoredResult,
   callFormatWebhook,
@@ -20,6 +21,7 @@ import {
 import { getI18n } from "@/lib/i18n/server";
 import { applyFormatPlan, checkApplyFormat } from "@/lib/organizer/planning";
 import { createClient } from "@/lib/supabase/server";
+import { parseVenueDateTime } from "@/lib/time";
 import { loadEndsAt } from "@/lib/tournaments/endsAt";
 import { canEditTournament, isFormatLocked } from "@/lib/tournaments/schemas";
 
@@ -132,32 +134,55 @@ export async function chooseProposal(formData: FormData) {
     fieldCount,
     locale,
   });
-  const check = validateProposal({ rules: chosen.overrides }, { defaultRules: request.sport.defaultRules, ruleLimits: request.sport.ruleLimits }, constraintsFrom(request));
+  // the description wins over the fields: the proposal is checked with what it states (number of teams, dates, rounds)
+  const effective = applyWishPriority(request, stored!.success ? stored!.data.interpreted : { rules: {}, tournament: {}, notes: [] });
+  const check = validateProposal({ rules: chosen.overrides }, { defaultRules: request.sport.defaultRules, ruleLimits: request.sport.ruleLimits }, constraintsFrom(effective.request));
   if (!check.ok) return fail("stale");
 
-  const { data, error } = await supabase
-    .from("tournaments")
-    .update({ rules: mergeProposalIntoRules(tournament.rules, check.overrides) })
-    .eq("id", tournamentId)
-    .select("id");
+  // ... and its fields are corrected when the proposal is chosen: the settings (rules), then what the description states about the
+  // tournament itself. The number of teams is never brought under the teams already accepted.
+  const changes: Record<string, unknown> = { rules: mergeProposalIntoRules(tournament.rules, check.overrides) };
+  const corrected: string[] = [];
+  const kept: string[] = [];
+  const { count: acceptedCount } = await supabase.from("teams").select("id", { count: "exact", head: true }).eq("tournament_id", tournamentId).eq("status", "accepted");
+  for (const c of effective.corrections) {
+    if (c.field === "capacity") {
+      if ((acceptedCount ?? 0) > c.to) kept.push("capacity");
+      else { changes.capacity = c.to; corrected.push("capacity"); }
+    } else if (c.field === "starts_at") {
+      changes.starts_at = (parseVenueDateTime(c.to) as Date).toISOString();
+      corrected.push("starts_at");
+    } else if (c.field === "ends_at") {
+      changes.ends_at = (parseVenueDateTime(c.to) as Date).toISOString();
+      corrected.push("ends_at");
+    } else corrected.push("rounds");
+  }
+  let update = await supabase.from("tournaments").update(changes).eq("id", tournamentId).select("id");
+  // transitional: before migration 0013 there is no ends_at column
+  if ((update.error?.code === "42703" || update.error?.code === "PGRST204") && "ends_at" in changes) {
+    delete changes.ends_at;
+    corrected.splice(corrected.indexOf("ends_at"), 1);
+    update = await supabase.from("tournaments").update(changes).eq("id", tournamentId).select("id");
+  }
+  const { data, error } = update;
   if (error || !data || data.length !== 1) return fail("generic");
   await supabase.from("format_proposal_requests").update({ chosen_index: index }).eq("id", requestId);
 
   // every organizer tab reads the rules (pool count on "Pools", durations on "Schedule", the sync notice...):
   // invalidate them all, otherwise a tab visited earlier keeps showing the old values from the browser cache
   revalidatePath(`/organizer/${tournamentId}`, "layout");
-  redirect(`${base}?chosen=1`);
+  redirect(`${base}?chosen=1${corrected.length > 0 ? `&corrected=${corrected.join(",")}` : ""}${kept.length > 0 ? `&kept=${kept.join(",")}` : ""}`);
 }
 
-const applySchema = z.object({ tournamentId: z.guid(), confirm: z.preprocess((value) => value === "yes", z.boolean()) });
+const applySchema = z.object({ tournamentId: z.guid(), confirm: z.preprocess((value) => value === "yes", z.boolean()), fill: z.preprocess((value) => value === "empty", z.boolean()) });
 
 // Step 3: put the chosen format into the pools and the schedule, in one guided action.
 // Nothing is deleted before every check has passed; replacing existing pools or matches needs an explicit
 // confirmation (checked here, not only on the screen). A match in progress or finished blocks the operation.
 export async function applyFormat(formData: FormData) {
-  const parsed = applySchema.safeParse({ tournamentId: formData.get("tournamentId") ?? undefined, confirm: formData.get("confirm") ?? undefined });
+  const parsed = applySchema.safeParse({ tournamentId: formData.get("tournamentId") ?? undefined, confirm: formData.get("confirm") ?? undefined, fill: formData.get("fill") ?? undefined });
   if (!parsed.success) redirect("/dashboard");
-  const { tournamentId, confirm } = parsed.data;
+  const { tournamentId, confirm, fill } = parsed.data; // fill: complete with empty teams up to the wanted number of teams
   const base = `/organizer/${tournamentId}/format`;
   const fail = (key: FormatErrorKey): never => redirect(`${base}?error=${key}`);
   await requireTournamentRole(tournamentId, "organizer");
@@ -167,13 +192,13 @@ export async function applyFormat(formData: FormData) {
   if (!context) redirect("/dashboard");
   if (isFormatLocked(context.tournament.status) || !canEditTournament(context.tournament.status, context.isAdmin)) fail("notDraft");
 
-  const check = await checkApplyFormat(tournamentId);
+  const check = await checkApplyFormat(tournamentId, fill);
   if (!check.ok) return fail(check.failure === "matchesExist" || check.failure === "noPools" ? "generic" : check.failure);
   if (check.hasExisting && !confirm) return fail("confirm");
 
   const { t } = await getI18n();
   // pools, teams and schedule are replaced together, all or nothing (migration 0022)
-  const failure = await applyFormatPlan(tournamentId, t.planning.poolPrefix, check.poolCount);
+  const failure = await applyFormatPlan(tournamentId, t.planning.poolPrefix, check.poolCount, fill ? { teamPrefix: t.planning.emptyTeamPrefix } : null);
   if (failure) return fail(failure === "matchesExist" || failure === "noPools" ? "generic" : failure);
 
   revalidatePath(`/organizer/${tournamentId}`, "layout");

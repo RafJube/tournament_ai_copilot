@@ -1372,3 +1372,182 @@ begin
     raise exception 'FAIL T23i: format applied while a match is in progress'; exception when check_violation then null; end;
   reset role;
 end $$;
+
+-- T24 the whole plan: later rounds exist from the start with unknown teams, filled in later ------------------------
+do $$
+declare
+  v_t uuid := gen_random_uuid(); f1 uuid := gen_random_uuid(); p1 uuid := gen_random_uuid();
+  s1 uuid := gen_random_uuid(); s2 uuid := gen_random_uuid(); s3 uuid := gen_random_uuid(); s4 uuid := gen_random_uuid();
+  m1 uuid := gen_random_uuid(); mk uuid; n integer; k integer;
+  src_a jsonb := '{"k":"rank","tour":1,"pool":0,"rank":1}'; src_b jsonb := '{"k":"rank","tour":1,"pool":0,"rank":2}';
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at) values (v_t, 'plan-test', 'Plan', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02');
+  insert into public.fields (id, tournament_id, name) values (f1, v_t, 'F1');
+  insert into public.pools (id, tournament_id, name, position) values (p1, v_t, 'A', 1);
+  insert into public.teams (id, tournament_id, name, contact_email, status, pool_id) values
+    (s1, v_t, 'A', 'a@demo.test', 'accepted', p1), (s2, v_t, 'B', 'b@demo.test', 'accepted', p1),
+    (s3, v_t, 'C', 'c@demo.test', 'accepted', p1), (s4, v_t, 'D', 'd@demo.test', 'accepted', p1);
+
+  -- round 1: one pool match; round 2: a final between the 1st and 2nd of the pool, teams unknown
+  select public.replace_plan(v_t, jsonb_build_array(
+    jsonb_build_object('tour', 1, 'stage', 'pool', 'pool_id', p1, 'field_id', f1, 'team_a', s1, 'team_b', s2, 'starts_at', '2027-12-05 09:00+02', 'ends_at', '2027-12-05 09:30+02'),
+    jsonb_build_object('tour', 2, 'stage', 'knockout', 'bracket', 1, 'round_no', 0, 'slot', 0, 'field_id', f1, 'source_a', src_a, 'source_b', src_b, 'starts_at', '2027-12-05 09:40+02', 'ends_at', '2027-12-05 10:10+02')),
+    '[]'::jsonb) into n;
+  select count(*) into k from public.matches where tournament_id = v_t and team_a is null and source_a is not null;
+  if n <> 2 or k <> 1 then raise exception 'FAIL T24a: expected 2 matches with 1 unknown-team match, got % / %', n, k; end if;
+  select id into mk from public.matches where tournament_id = v_t and stage = 'knockout';
+
+  -- a match with neither a team nor a source is refused (and the whole plan with it)
+  begin perform public.replace_plan(v_t, jsonb_build_array(
+      jsonb_build_object('tour', 1, 'stage', 'pool', 'pool_id', p1, 'field_id', f1, 'starts_at', '2027-12-05 09:00+02', 'ends_at', '2027-12-05 09:30+02')), '[]'::jsonb);
+    raise exception 'FAIL T24b: a match without team nor source was accepted'; exception when check_violation then null; end;
+  select count(*) into k from public.matches where tournament_id = v_t;
+  if k <> 2 then raise exception 'FAIL T24c: a refused plan changed the matches (%)', k; end if;
+
+  -- fill in the teams
+  select public.resolve_references(v_t, jsonb_build_array(jsonb_build_object('match_id', mk, 'team_a', s1, 'team_b', s2))) into n;
+  select count(*) into k from public.matches where id = mk and team_a = s1 and team_b = s2;
+  if n <> 1 or k <> 1 then raise exception 'FAIL T24d: teams not filled in (% / %)', n, k; end if;
+  -- and take them back (a correction changed the standings)
+  perform public.resolve_references(v_t, jsonb_build_array(jsonb_build_object('match_id', mk, 'team_a', null, 'team_b', null)));
+  select count(*) into k from public.matches where id = mk and team_a is null and team_b is null;
+  if k <> 1 then raise exception 'FAIL T24e: teams not taken back'; end if;
+
+  -- a match that has started is never touched
+  update public.matches set team_a = s3, team_b = s4 where id = mk;
+  update public.matches set status = 'in_progress', score_a = 0, score_b = 0 where id = mk;
+  select public.resolve_references(v_t, jsonb_build_array(jsonb_build_object('match_id', mk, 'team_a', s1, 'team_b', s2))) into n;
+  select count(*) into k from public.matches where id = mk and team_a = s3;
+  if n <> 0 or k <> 1 then raise exception 'FAIL T24f: a started match was changed (% / %)', n, k; end if;
+
+  -- refused once a match has started
+  begin perform public.replace_plan(v_t, '[]'::jsonb, '[]'::jsonb);
+    raise exception 'FAIL T24g: plan replaced while a match is in progress'; exception when check_violation then null; end;
+  reset role;
+end $$;
+
+-- T25 later pools are created with the plan, tagged with their round, and replaced with it ------------------------------
+do $$
+declare
+  v_t uuid := gen_random_uuid(); f1 uuid := gen_random_uuid(); p1 uuid := gen_random_uuid();
+  s1 uuid := gen_random_uuid(); s2 uuid := gen_random_uuid(); n integer; k integer; pc integer; pos integer;
+  src jsonb := '{"k":"rank","tour":1,"pool":0,"rank":1}'; src2 jsonb := '{"k":"rank","tour":1,"pool":0,"rank":2}';
+  items jsonb;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at) values (v_t, 'plan-pools-test', 'PlanPools', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02');
+  insert into public.fields (id, tournament_id, name) values (f1, v_t, 'F1');
+  insert into public.pools (id, tournament_id, name, position) values (p1, v_t, 'A', 1);
+  insert into public.teams (id, tournament_id, name, contact_email, status, pool_id) values
+    (s1, v_t, 'A', 'a@demo.test', 'accepted', p1), (s2, v_t, 'B', 'b@demo.test', 'accepted', p1);
+  items := jsonb_build_array(
+    jsonb_build_object('tour', 1, 'stage', 'pool', 'pool_id', p1, 'field_id', f1, 'team_a', s1, 'team_b', s2, 'starts_at', '2027-12-05 09:00+02', 'ends_at', '2027-12-05 09:30+02'),
+    jsonb_build_object('tour', 2, 'stage', 'pool', 'later_pool', 0, 'field_id', f1, 'source_a', src, 'source_b', src2, 'starts_at', '2027-12-05 09:40+02', 'ends_at', '2027-12-05 10:10+02'));
+
+  select public.replace_plan(v_t, items, jsonb_build_array(jsonb_build_object('tour', 2, 'name', 'Poule A · T2'))) into n;
+  select count(*) into pc from public.pools where tournament_id = v_t and tour = 2;
+  select count(*) into k from public.matches m join public.pools p on p.id = m.pool_id where m.tournament_id = v_t and m.tour = 2 and p.tour = 2;
+  select position into pos from public.pools where tournament_id = v_t and tour = 2;
+  if n <> 2 or pc <> 1 or k <> 1 or pos <> 2 then raise exception 'FAIL T25a: pools of round 2 wrong (% / % / % / %)', n, pc, k, pos; end if;
+
+  -- a second call REPLACES the later pools (no duplicates)
+  select public.replace_plan(v_t, items, jsonb_build_array(jsonb_build_object('tour', 2, 'name', 'Poule A · T2'))) into n;
+  select count(*) into pc from public.pools where tournament_id = v_t and tour = 2;
+  if pc <> 1 then raise exception 'FAIL T25b: later pools duplicated (%)', pc; end if;
+
+  -- all or nothing: an overlapping plan leaves the previous one (and its pools) in place
+  begin perform public.replace_plan(v_t, jsonb_build_array(
+      jsonb_build_object('tour', 1, 'stage', 'pool', 'pool_id', p1, 'field_id', f1, 'team_a', s1, 'team_b', s2, 'starts_at', '2027-12-05 09:00+02', 'ends_at', '2027-12-05 10:00+02'),
+      jsonb_build_object('tour', 2, 'stage', 'pool', 'later_pool', 0, 'field_id', f1, 'source_a', src, 'source_b', src2, 'starts_at', '2027-12-05 09:30+02', 'ends_at', '2027-12-05 10:30+02')),
+    jsonb_build_array(jsonb_build_object('tour', 2, 'name', 'Poule X · T2')));
+    raise exception 'FAIL T25c: an overlapping plan was accepted'; exception when exclusion_violation then null; end;
+  select count(*) into pc from public.pools where tournament_id = v_t and tour = 2 and name = 'Poule A · T2';
+  if pc <> 1 then raise exception 'FAIL T25d: a refused plan changed the later pools'; end if;
+  reset role;
+end $$;
+
+-- T26 empty teams: created with the plan, outside the registration quota, replaced by the next plan ----------------
+do $$
+declare
+  v_t uuid := gen_random_uuid(); f1 uuid := gen_random_uuid();
+  s1 uuid := gen_random_uuid(); s2 uuid := gen_random_uuid(); e1 uuid := gen_random_uuid(); e2 uuid := gen_random_uuid();
+  n integer; k integer;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, capacity) values (v_t, 'empty-teams-test', 'EmptyTeams', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02', 4);
+  insert into public.fields (id, tournament_id, name) values (f1, v_t, 'F1');
+  insert into public.teams (id, tournament_id, name, contact_email, status) values
+    (s1, v_t, 'A', 'a@demo.test', 'accepted'), (s2, v_t, 'B', 'b@demo.test', 'accepted');
+
+  -- 2 real teams + 2 empty ones: one pool of 4 teams
+  select public.apply_format(v_t,
+    jsonb_build_array(jsonb_build_object('name', 'Poule A', 'team_ids', jsonb_build_array(s1, s2, e1, e2))),
+    jsonb_build_array(jsonb_build_object('pool_index', 0, 'field_id', f1, 'team_a', s1, 'team_b', e1, 'starts_at', '2027-12-05 09:00+02', 'ends_at', '2027-12-05 09:30+02')),
+    '[]'::jsonb,
+    jsonb_build_array(jsonb_build_object('id', e1, 'name', 'Equipe 3'), jsonb_build_object('id', e2, 'name', 'Equipe 4'))) into n;
+  select count(*) into k from public.teams where tournament_id = v_t and is_placeholder and pool_id is not null;
+  if n <> 1 or k <> 2 then raise exception 'FAIL T26a: empty teams not created in the pool (% / %)', n, k; end if;
+
+  -- they do not use the quota: a real team can still be accepted although 4 teams exist for a capacity of 4
+  insert into public.teams (tournament_id, name, contact_email, status) values (v_t, 'C', 'c@demo.test', 'accepted');
+  insert into public.teams (tournament_id, name, contact_email, status) values (v_t, 'D', 'd@demo.test', 'accepted');
+  begin insert into public.teams (tournament_id, name, contact_email, status) values (v_t, 'E', 'e@demo.test', 'accepted');
+    raise exception 'FAIL T26b: quota exceeded by real teams'; exception when check_violation then null; end;
+
+  -- the next plan replaces the empty teams
+  perform public.apply_format(v_t, jsonb_build_array(jsonb_build_object('name', 'Poule A', 'team_ids', jsonb_build_array(s1, s2))), '[]'::jsonb);
+  select count(*) into k from public.teams where tournament_id = v_t and is_placeholder;
+  if k <> 0 then raise exception 'FAIL T26c: empty teams kept (%)', k; end if;
+  reset role;
+end $$;
+
+-- T27 a registered team takes the place of an empty team ------------------------------------------------------------
+do $$
+declare
+  v_t uuid := gen_random_uuid(); f1 uuid := gen_random_uuid();
+  s1 uuid := gen_random_uuid(); e1 uuid := gen_random_uuid(); r1 uuid := gen_random_uuid();
+  k integer; pid uuid;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, capacity) values (v_t, 'replace-empty-test', 'ReplaceEmpty', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02', 4);
+  insert into public.fields (id, tournament_id, name) values (f1, v_t, 'F1');
+  insert into public.teams (id, tournament_id, name, contact_email, status) values (s1, v_t, 'A', 'a@demo.test', 'accepted'), (r1, v_t, 'R', 'r@demo.test', 'pending');
+  perform public.apply_format(v_t,
+    jsonb_build_array(jsonb_build_object('name', 'Poule A', 'team_ids', jsonb_build_array(s1, e1))),
+    jsonb_build_array(jsonb_build_object('pool_index', 0, 'field_id', f1, 'team_a', s1, 'team_b', e1, 'starts_at', '2027-12-05 09:00+02', 'ends_at', '2027-12-05 09:30+02')),
+    '[]'::jsonb, jsonb_build_array(jsonb_build_object('id', e1, 'name', 'Equipe 2')));
+  perform public.replace_placeholder(v_t, e1, r1);
+  select count(*) into k from public.teams where id = e1;
+  select pool_id into pid from public.teams where id = r1;
+  if k <> 0 or pid is null then raise exception 'FAIL T27a: empty team kept or real team not in the pool'; end if;
+  select count(*) into k from public.matches where tournament_id = v_t and team_b = r1;
+  if k <> 1 then raise exception 'FAIL T27b: matches not handed over'; end if;
+  if (select status from public.teams where id = r1) <> 'accepted' then raise exception 'FAIL T27c: team not accepted'; end if;
+  begin perform public.replace_placeholder(v_t, s1, r1);
+    raise exception 'FAIL T27d: a real team replaced'; exception when invalid_parameter_value then null; end;
+  reset role;
+end $$;
+
+-- T28 a platform admin deletes a whole tournament (teams, pools, matches, forfeits...) -------------------------------
+do $$
+declare
+  v_t uuid := gen_random_uuid(); f1 uuid := gen_random_uuid();
+  s1 uuid := gen_random_uuid(); s2 uuid := gen_random_uuid(); k integer;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at) values (v_t, 'delete-test', 'DeleteMe', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02');
+  insert into public.fields (id, tournament_id, name) values (f1, v_t, 'F1');
+  insert into public.teams (id, tournament_id, name, contact_email, status) values (s1, v_t, 'A', 'a@demo.test', 'accepted'), (s2, v_t, 'B', 'b@demo.test', 'accepted');
+  perform public.apply_format(v_t, jsonb_build_array(jsonb_build_object('name', 'Poule A', 'team_ids', jsonb_build_array(s1, s2))),
+    jsonb_build_array(jsonb_build_object('pool_index', 0, 'field_id', f1, 'team_a', s1, 'team_b', s2, 'starts_at', '2027-12-05 09:00+02', 'ends_at', '2027-12-05 09:30+02')));
+  delete from public.tournaments where id = v_t;
+  select (select count(*) from public.teams where tournament_id = v_t) + (select count(*) from public.matches where tournament_id = v_t) + (select count(*) from public.pools where tournament_id = v_t) into k;
+  if k <> 0 or exists (select 1 from public.tournaments where id = v_t) then raise exception 'FAIL T28: tournament not fully deleted (%)', k; end if;
+  reset role;
+end $$;

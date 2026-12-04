@@ -8,8 +8,10 @@
 -- (If this file is pushed to a PUBLIC repository, that address becomes public: replace it before pushing.)
 --
 -- What it creates (same owner for all; the 16 funny team names of seed_tournament.sql are reused):
---   1. "Coupe du Compilateur"        football à 5   FINISHED  2 pools of 4, 3 pts a win, 1 a draw   (every match played, with scores)
---   2. "Le Tournoi du Pull Request"  basket 3x3     RUNNING   3 pools of 4, 15 min matches          (some played, one in progress, the rest to come)
+--   1. "Coupe du Compilateur"        football à 5   FINISHED  16 teams, 2 rounds: 4 pools of 4, then a final phase (main + consolation bracket)   (every match played, with scores)
+--   2. "Le Tournoi du Pull Request"  basket 3x3     RUNNING   2 rounds: 3 pools of 4, then a direct-elimination bracket of 8 (quarter-finals: the 2 first of each pool + the 2 best 3rds)
+--                                                             (some pool matches played, one in progress, the rest to come; the bracket is planned too, teams to be
+--                                                              determined; the AI's first proposal is the chosen format)
 --   3. "Challenge Hand-Over"         handball       OPEN      one pool of 8, 2 x 20 min             (registrations: 6 accepted, 1 pending, 1 waiting list)
 --   4. "Badminton Open Source"       badminton      DRAFT     4 pools of 3, 2 sets to 21            (private, no team yet)
 --   5. "Volley des Développeurs"     volleyball     FINISHED  2 pools of 4, sets AND points of each set recorded (shows the set-based tie-breakers)
@@ -185,6 +187,140 @@ begin
 end;
 $$;
 
+-- plays the POOLS of a tournament with strict results (nobody ties on points, so the ranking is the same everywhere): in every pool
+-- the team placed first beats the others, the second beats the third and the fourth... The margins follow the match id.
+create function pg_temp.seed_play_ranked(p_id uuid) returns void language plpgsql as $$
+declare m record; loser integer; margin integer;
+begin
+  for m in
+    select x.id, a.pool_position as pa, b.pool_position as pb from public.matches x
+      join public.teams a on a.id = x.team_a join public.teams b on b.id = x.team_b
+     where x.tournament_id = p_id and x.stage = 'pool'
+  loop
+    loser := pg_temp.seed_hash(m.id::text || 'g') % 3;
+    margin := 1 + pg_temp.seed_hash(m.id::text || 'm') % 3;
+    update public.matches set status = 'done', score_a = case when m.pa < m.pb then loser + margin else loser end,
+                                                 score_b = case when m.pa < m.pb then loser else loser + margin end where id = m.id;
+  end loop;
+end;
+$$;
+
+-- the final phase of a 16-team tournament (4 pools of 4, 2 qualifiers per pool): a MAIN bracket (the 2 first of each pool) and a
+-- CONSOLATION bracket (the 3rd and 4th of each pool), 8 teams each: quarter-finals, semi-finals, final. Planned like the application
+-- does (teams from sources), then played: the teams are filled in from the pools' ranking, every match has a winner.
+--   seeds of a bracket (rank r0 = 1 main, 3 consolation): 1..4 = r0 of pools A..D, 5..8 = r0+1 of pools A..D; bracket of 8 positions
+--   1-8, 4-5, 2-7, 3-6; rounds follow each other (4 fields), the main bracket first.
+create function pg_temp.seed_bracket_played(p_id uuid, p_duration integer, p_break integer) returns void language plpgsql as $$
+declare
+  fields uuid[]; t0 timestamptz; step interval := make_interval(mins => p_duration + p_break); len interval := make_interval(mins => p_duration);
+  b integer; r0 integer; qf_at timestamptz; rk text := '{"k":"rank","tour":1,"pool":%s,"rank":%s}'; win text := '{"k":"winner","tour":2,"bracket":%s,"round":%s,"slot":%s}';
+  m record; tid_a uuid; tid_b uuid; hh integer; loser integer; margin integer; a_wins boolean; rnd integer;
+begin
+  select array_agg(f.id order by f.name) into fields from public.fields f where f.tournament_id = p_id;
+  select max(ends_at) + make_interval(mins => p_break) into t0 from public.matches where tournament_id = p_id;
+  for b in 1 .. 2 loop
+    r0 := case when b = 1 then 1 else 3 end;
+    qf_at := t0 + (b - 1) * step;
+    insert into public.matches (tournament_id, tour, stage, bracket, round_no, slot, field_id, source_a, source_b, starts_at, ends_at) values
+      (p_id, 2, 'knockout', b, 0, 0, fields[1], format(rk, 0, r0)::jsonb, format(rk, 3, r0 + 1)::jsonb, qf_at, qf_at + len),
+      (p_id, 2, 'knockout', b, 0, 1, fields[2], format(rk, 3, r0)::jsonb, format(rk, 0, r0 + 1)::jsonb, qf_at, qf_at + len),
+      (p_id, 2, 'knockout', b, 0, 2, fields[3], format(rk, 1, r0)::jsonb, format(rk, 2, r0 + 1)::jsonb, qf_at, qf_at + len),
+      (p_id, 2, 'knockout', b, 0, 3, fields[4], format(rk, 2, r0)::jsonb, format(rk, 1, r0 + 1)::jsonb, qf_at, qf_at + len);
+    insert into public.matches (tournament_id, tour, stage, bracket, round_no, slot, field_id, source_a, source_b, starts_at, ends_at) values
+      (p_id, 2, 'knockout', b, 1, 0, fields[(b - 1) * 2 + 1], format(win, b, 0, 0)::jsonb, format(win, b, 0, 1)::jsonb, t0 + 2 * step, t0 + 2 * step + len),
+      (p_id, 2, 'knockout', b, 1, 1, fields[(b - 1) * 2 + 2], format(win, b, 0, 2)::jsonb, format(win, b, 0, 3)::jsonb, t0 + 2 * step, t0 + 2 * step + len),
+      (p_id, 2, 'knockout', b, 2, 0, fields[b], format(win, b, 1, 0)::jsonb, format(win, b, 1, 1)::jsonb, t0 + 3 * step, t0 + 3 * step + len);
+  end loop;
+
+  -- play it round by round: fill in the teams from the sources, then a winner
+  for rnd in 0 .. 2 loop
+    for m in select id, source_a, source_b from public.matches where tournament_id = p_id and stage = 'knockout' and round_no = rnd order by bracket, slot loop
+      tid_a := case when m.source_a ->> 'k' = 'rank'
+        then (select t.id from public.teams t join public.pools p on p.id = t.pool_id where p.tournament_id = p_id and p.position = (m.source_a ->> 'pool')::int + 1 and t.pool_position = (m.source_a ->> 'rank')::int - 1)
+        else (select case when w.score_a > w.score_b then w.team_a else w.team_b end from public.matches w where w.tournament_id = p_id and w.stage = 'knockout'
+               and w.bracket = (m.source_a ->> 'bracket')::int and w.round_no = (m.source_a ->> 'round')::int and w.slot = (m.source_a ->> 'slot')::int) end;
+      tid_b := case when m.source_b ->> 'k' = 'rank'
+        then (select t.id from public.teams t join public.pools p on p.id = t.pool_id where p.tournament_id = p_id and p.position = (m.source_b ->> 'pool')::int + 1 and t.pool_position = (m.source_b ->> 'rank')::int - 1)
+        else (select case when w.score_a > w.score_b then w.team_a else w.team_b end from public.matches w where w.tournament_id = p_id and w.stage = 'knockout'
+               and w.bracket = (m.source_b ->> 'bracket')::int and w.round_no = (m.source_b ->> 'round')::int and w.slot = (m.source_b ->> 'slot')::int) end;
+      hh := pg_temp.seed_hash(m.id::text || 'ko');
+      loser := hh % 3; margin := 1 + (hh / 3) % 3; a_wins := (hh / 9) % 2 = 0;   -- no draw in a bracket
+      update public.matches set team_a = tid_a, team_b = tid_b, status = 'done',
+        score_a = case when a_wins then loser + margin else loser end, score_b = case when a_wins then loser else loser + margin end where id = m.id;
+    end loop;
+  end loop;
+end;
+$$;
+
+-- the second round of "Le Tournoi du Pull Request": a direct-elimination bracket of 8 (quarter-finals) for 12 teams in 3 pools: the 2 first
+-- of each pool (6 teams) + the 2 BEST 3rds. Planned from the start like the application does (migration 0025): teams unknown, each side
+-- says where it comes from.
+--   seeds: 1 = 1st of A, 2 = 1st of B, 3 = 1st of C, 4 = 2nd of A, 5 = 2nd of B, 6 = 2nd of C, 7 = best 3rd, 8 = 2nd best 3rd;
+--   bracket positions 1-8, 4-5, 2-7, 3-6: quarter-finals 1st A v 2nd best 3rd, 2nd A v 2nd B, 1st B v best 3rd, 1st C v 2nd C;
+--   semi-finals: winners of the 1st and 2nd quarter, of the 3rd and 4th; final.
+-- The rounds follow each other after the last pool match (and its break), two fields.
+create function pg_temp.seed_bracket(p_id uuid, p_duration integer, p_break integer) returns void language plpgsql as $$
+declare
+  fields uuid[]; t0 timestamptz; step interval := make_interval(mins => p_duration + p_break); len interval := make_interval(mins => p_duration);
+  rk text := '{"k":"rank","tour":1,"pool":%s,"rank":%s}'; win text := '{"k":"winner","tour":2,"bracket":1,"round":%s,"slot":%s}';
+  best text := '{"k":"best","tour":1,"rank":3,"nth":%s}';
+begin
+  select array_agg(f.id order by f.name) into fields from public.fields f where f.tournament_id = p_id;
+  select max(ends_at) + make_interval(mins => p_break) into t0 from public.matches where tournament_id = p_id;
+  -- quarter-finals (4 matches, 2 fields: two slots)
+  insert into public.matches (tournament_id, tour, stage, bracket, round_no, slot, field_id, source_a, source_b, starts_at, ends_at) values
+    (p_id, 2, 'knockout', 1, 0, 0, fields[1], format(rk, 0, 1)::jsonb, format(best, 2)::jsonb, t0, t0 + len),
+    (p_id, 2, 'knockout', 1, 0, 1, fields[2], format(rk, 0, 2)::jsonb, format(rk, 1, 2)::jsonb, t0, t0 + len),
+    (p_id, 2, 'knockout', 1, 0, 2, fields[1], format(rk, 1, 1)::jsonb, format(best, 1)::jsonb, t0 + step, t0 + step + len),
+    (p_id, 2, 'knockout', 1, 0, 3, fields[2], format(rk, 2, 1)::jsonb, format(rk, 2, 2)::jsonb, t0 + step, t0 + step + len);
+  -- semi-finals
+  insert into public.matches (tournament_id, tour, stage, bracket, round_no, slot, field_id, source_a, source_b, starts_at, ends_at) values
+    (p_id, 2, 'knockout', 1, 1, 0, fields[1], format(win, 0, 0)::jsonb, format(win, 0, 1)::jsonb, t0 + 2 * step, t0 + 2 * step + len),
+    (p_id, 2, 'knockout', 1, 1, 1, fields[2], format(win, 0, 2)::jsonb, format(win, 0, 3)::jsonb, t0 + 2 * step, t0 + 2 * step + len);
+  -- final
+  insert into public.matches (tournament_id, tour, stage, bracket, round_no, slot, field_id, source_a, source_b, starts_at, ends_at) values
+    (p_id, 2, 'knockout', 1, 2, 0, fields[1], format(win, 1, 0)::jsonb, format(win, 1, 1)::jsonb, t0 + 3 * step, t0 + 3 * step + len);
+end;
+$$;
+
+-- the AI's three proposals for that tournament, the first one chosen (what the organizer would have done on the "AI format" tab).
+-- Stored the way the application stores a validated result; the chosen proposal is also merged into the tournament rules (see below).
+create function pg_temp.seed_ai_choice(p_id uuid, p_owner uuid) returns void language plpgsql as $$
+begin
+  insert into public.format_proposal_requests (tournament_id, requested_by, status, chosen_index, result)
+  values (p_id, p_owner, 'done', 0, $json$
+  {
+    "interpreted": {
+      "rules": {"pool_count": 3, "match_duration_minutes": 15, "break_minutes": 5, "scoring": {"points_to_win": 21},
+                "rounds": {"count": 2, "list": [{"type": "pools"}, {"type": "knockout", "brackets": 1, "size": 8}]}},
+      "notes": ["3 poules puis une élimination directe : 2 tours", "L'élimination directe s'adapte au nombre d'équipes : 12 équipes, un tableau de 8 (quarts de finale)."]
+    },
+    "interpreted_violations": [],
+    "accepted": [
+      {"title": "3 poules puis quarts de finale",
+       "summary": "3 poules de 4 équipes, puis un tableau de 8 équipes en quarts de finale : les 2 premiers de chaque poule et les 2 meilleurs troisièmes.",
+       "wish_fit": "full", "deviations": [], "adjustments": [],
+       "overrides": {"pool_count": 3, "match_duration_minutes": 15, "break_minutes": 5, "scoring": {"points_to_win": 21},
+                     "rounds": {"count": 2, "list": [{"type": "pools"}, {"type": "knockout", "brackets": 1, "size": 8}]}},
+       "feasibility": {"teams": 12, "poolSizes": [4, 4, 4], "matchCount": 25, "totalMinutes": 260, "budgetMinutes": null, "overrunMinutes": 0}},
+      {"title": "4 poules de 3 puis demi-finales",
+       "summary": "4 poules de 3 équipes, puis le premier de chaque poule joue des demi-finales (tableau de 4) et une finale.",
+       "wish_fit": "alternative", "deviations": ["4 poules de 3 au lieu de 3 poules de 4 : seuls les premiers de poule se qualifient."], "adjustments": [],
+       "overrides": {"pool_count": 4, "match_duration_minutes": 15, "break_minutes": 5, "scoring": {"points_to_win": 21},
+                     "rounds": {"count": 2, "list": [{"type": "pools"}, {"type": "knockout", "brackets": 1, "size": 4}]}},
+       "feasibility": {"teams": 12, "poolSizes": [3, 3, 3, 3], "matchCount": 15, "totalMinutes": 160, "budgetMinutes": null, "overrunMinutes": 0}},
+      {"title": "3 poules seulement",
+       "summary": "3 poules de 4 équipes, tout le monde rencontre tout le monde, sans phase finale.",
+       "wish_fit": "alternative", "deviations": ["Pas d'élimination directe : un seul tour de poules."], "adjustments": [],
+       "overrides": {"pool_count": 3, "match_duration_minutes": 15, "break_minutes": 5, "scoring": {"points_to_win": 21}, "rounds": {"count": 1, "list": []}},
+       "feasibility": {"teams": 12, "poolSizes": [4, 4, 4], "matchCount": 18, "totalMinutes": 175, "budgetMinutes": null, "overrunMinutes": 0}}
+    ],
+    "rejected_count": 0, "duplicates": 0, "interpretation_omitted": false
+  }
+  $json$::jsonb);
+end;
+$$;
+
 -- ---------------------------------------------------------------------------------------------
 -- the seed
 -- ---------------------------------------------------------------------------------------------
@@ -208,21 +344,29 @@ begin
     '00000000-0000-0000-0000-00000000b101', '00000000-0000-0000-0000-00000000b102',
     '00000000-0000-0000-0000-00000000b103', '00000000-0000-0000-0000-00000000b104', '00000000-0000-0000-0000-00000000b105');
 
-  -- 1. FINISHED: football à 5, 8 teams, 2 pools of 4, 2 fields, 20 min + 10 min break, played 6 weeks ago
+  -- 1. FINISHED: football à 5, 16 teams, 4 pools of 4, 4 fields, 20 min + 10 min break, played 6 weeks ago.
+  --    2 rounds: the pools, then a final phase: main bracket (2 first of each pool) and consolation bracket (the others), all played.
   perform pg_temp.seed_tournament('00000000-0000-0000-0000-00000000b101', 1, v_owner, 'coupe-du-compilateur', 'Coupe du Compilateur',
-    'football-5', date_trunc('day', v_now) - interval '45 days' + interval '9 hours', 'Five du Campus', 8, 'done', true,
-    '2 poules de 4 équipes, tous contre tous, matchs de 20 minutes, 3 points la victoire et 1 le nul. Pas de phase finale.',
-    '{"pool_count": 2, "format": "round_robin", "break_minutes": 10}'::jsonb, 2, 2, 0, 8, 0, 0);
+    'football-5', date_trunc('day', v_now) - interval '45 days' + interval '9 hours', 'Five du Campus', 16, 'done', true,
+    '16 équipes en 4 poules de 4, tous contre tous, matchs de 20 minutes, 3 points la victoire et 1 le nul, puis une phase finale : 2 tours, 1 tour de poules et 1 tour d''élimination directe avec les 2 premiers de chaque poule en tableau principal et une consolante pour les autres équipes.',
+    '{"pool_count": 4, "format": "round_robin", "break_minutes": 10,
+      "rounds": {"count": 2, "list": [{"type": "pools"}, {"type": "knockout", "brackets": 2, "size": 8}]}}'::jsonb, 4, 4, 0, 16, 0, 0);
   perform pg_temp.seed_schedule('00000000-0000-0000-0000-00000000b101', date_trunc('day', v_now) - interval '45 days' + interval '9 hours', 20, 10);
-  perform pg_temp.seed_play('00000000-0000-0000-0000-00000000b101', 'football-5', 'all');
+  perform pg_temp.seed_play_ranked('00000000-0000-0000-0000-00000000b101');
+  perform pg_temp.seed_bracket_played('00000000-0000-0000-0000-00000000b101', 20, 10);
 
-  -- 2. RUNNING: basket 3x3, 12 teams, 3 pools of 4, 2 fields, 15 min + 5 min break, started 2 hours ago
+  -- 2. RUNNING: basket 3x3, 12 teams, 3 pools of 4, 2 fields, 15 min + 5 min break, started 2 hours ago.
+  --    2 rounds: the pools, then a bracket for the 2 first of each pool, planned from the start (teams to be determined).
+  --    The first AI proposal is the chosen format: its settings are in the tournament rules, as after "Choisir ce format".
   perform pg_temp.seed_tournament('00000000-0000-0000-0000-00000000b102', 2, v_owner, 'tournoi-du-pull-request', 'Le Tournoi du Pull Request',
     'basketball-3x3', v_run_start, 'Playground du Serveur', 12, 'running', true,
-    '3 poules de 4 équipes en tournoi toutes rondes, matchs de 15 minutes ou 21 points, 2 terrains, 5 minutes de pause entre les matchs.',
-    '{"pool_count": 3, "format": "round_robin", "break_minutes": 5}'::jsonb, 2, 3, 4, 12, 0, 0);
+    '3 poules de 4 équipes en tournoi toutes rondes puis une élimination directe : 2 tours, 1 tour de poules et 1 tour d''élimination directe. Le tableau s''adapte au nombre d''équipes : 8 équipes en quarts de finale (les 2 premiers de chaque poule et les 2 meilleurs troisièmes). Matchs de 15 minutes ou 21 points, 2 terrains, 5 minutes de pause entre les matchs.',
+    '{"pool_count": 3, "format": "round_robin", "break_minutes": 5, "match_duration_minutes": 15, "scoring": {"points_to_win": 21},
+      "rounds": {"count": 2, "list": [{"type": "pools"}, {"type": "knockout", "brackets": 1, "size": 8}]}}'::jsonb, 2, 3, 4, 12, 0, 0);
   perform pg_temp.seed_schedule('00000000-0000-0000-0000-00000000b102', v_run_start, 15, 5);
   perform pg_temp.seed_play('00000000-0000-0000-0000-00000000b102', 'basketball-3x3', 'live');
+  perform pg_temp.seed_bracket('00000000-0000-0000-0000-00000000b102', 15, 5);
+  perform pg_temp.seed_ai_choice('00000000-0000-0000-0000-00000000b102', v_owner);
 
   -- 3. OPEN: handball, registrations in progress (6 accepted, 1 pending, 1 waiting list), no pools nor schedule yet
   perform pg_temp.seed_tournament('00000000-0000-0000-0000-00000000b103', 3, v_owner, 'challenge-hand-over', 'Challenge Hand-Over',

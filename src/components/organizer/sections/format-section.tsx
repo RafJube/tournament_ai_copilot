@@ -1,6 +1,8 @@
 import type { Query, SectionProps } from "./types";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { effectiveRounds } from "@/domain/rounds";
+import { describeRounds } from "@/lib/organizer/roundsText";
 import { resolveRules } from "@/domain/rules";
 import { FormatSyncNotice } from "@/components/organizer/format-sync";
 import { Button } from "@/components/ui/button";
@@ -55,6 +57,8 @@ export async function FormatSection({ id, query: rawQuery, own }: SectionProps) 
       for (const key of ["sets_to_win", "points_per_set", "points_to_win"] as const) {
         if (typeof scoring[key] === "number") parts.push(`${label(`scoring.${key}`)} : ${scoring[key]}`);
       }
+      const plan = effectiveRounds(rules.rounds, rules.pool_count);
+      if (plan.length > 1) parts.push(`${label("rounds")} : ${plan.length} (${describeRounds(plan, t.planning.finals)})`);
       return parts;
     } catch {
       return [];
@@ -63,8 +67,19 @@ export async function FormatSection({ id, query: rawQuery, own }: SectionProps) 
   // what the AI understood: ONLY the settings it extracted from the description, not the sport defaults
   const interpretedParts: string[] = [];
   if (result) {
-    const { scoring, ...flat } = result.interpreted.rules;
+    const wishedTournament = result.interpreted.tournament;
+    if (wishedTournament.capacity !== undefined) interpretedParts.push(`${f.fieldNames.capacity} : ${wishedTournament.capacity}`);
+    if (wishedTournament.starts_at) interpretedParts.push(`${f.fieldNames.starts_at} : ${wishedTournament.starts_at.replace("T", " ")}`);
+    if (wishedTournament.ends_at) interpretedParts.push(`${f.fieldNames.ends_at} : ${wishedTournament.ends_at.replace("T", " ")}`);
+    const { scoring, rounds: interpretedRounds, ...flat } = result.interpreted.rules;
     for (const [key, value] of Object.entries(flat)) interpretedParts.push(`${label(key)} : ${value}`);
+    if (interpretedRounds) {
+      if (interpretedRounds.count !== undefined) interpretedParts.push(`${label("rounds")} : ${interpretedRounds.count}`);
+      (interpretedRounds.list ?? []).forEach((r, i) => {
+        const bits = [r.type === "pools" ? t.planning.finals.tourPools : r.type === "knockout" ? t.planning.finals.tourKnockout : null, r.pools ? `${r.pools} ${label("pool_count").toLowerCase()}` : null, r.qualifiers ? `${r.qualifiers} ${t.organizer.create.rounds.qualifiers.toLowerCase()}` : null, r.brackets ? `${r.brackets} ${t.organizer.create.rounds.brackets.toLowerCase()}` : null, r.size ? (t.organizer.create.rounds.sizes as Record<string, string>)[String(r.size)] ?? String(r.size) : null].filter(Boolean);
+        if (bits.length > 0) interpretedParts.push(`${t.planning.finals.roundTitle.replace("{n}", String(i + 1))} : ${bits.join(", ")}`);
+      });
+    }
     for (const [key, value] of Object.entries(scoring ?? {})) interpretedParts.push(`${label(`scoring.${key}`)} : ${value}`);
   }
   const violatedLabels = result ? result.interpreted_violations.map((v) => label(v.key)).join(", ") : "";
@@ -77,6 +92,16 @@ export async function FormatSection({ id, query: rawQuery, own }: SectionProps) 
       ) : null}
       {query.chosen === "1" ? (
         <p role="status" className="rounded-lg border p-3 text-sm">{f.appliedOk}</p>
+      ) : null}
+      {typeof query.corrected === "string" && query.corrected ? (
+        <p role="status" className="rounded-lg border border-amber-500/60 p-3 text-sm">
+          {f.corrected.replace("{fields}", query.corrected.split(",").map((k) => (f.fieldNames as Record<string, string>)[k] ?? k).join(", "))}
+        </p>
+      ) : null}
+      {typeof query.kept === "string" && query.kept ? (
+        <p role="status" className="rounded-lg border p-3 text-sm">
+          {f.kept.replace("{fields}", query.kept.split(",").map((k) => (f.fieldNames as Record<string, string>)[k] ?? k).join(", "))}
+        </p>
       ) : null}
       {query.planned === "1" ? (
         <p role="status" className="rounded-lg border p-3 text-sm">{f.planningApplied}</p>
@@ -141,6 +166,7 @@ export async function FormatSection({ id, query: rawQuery, own }: SectionProps) 
                 ))}
               </ul>
             ) : null}
+            {interpretedParts.length > 0 ? <p className="text-xs text-muted-foreground">{f.wishWins}</p> : null}
             {violatedLabels ? (
               <p className="text-sm text-amber-600 dark:text-amber-400">{f.outOfLimits.replace("{settings}", violatedLabels)}</p>
             ) : null}

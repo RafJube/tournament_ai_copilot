@@ -1,3 +1,4 @@
+import { detectConflicts } from "./conflicts";
 import { isInactiveMatch, type Match } from "./types";
 
 // Reordering the schedule by drag and drop: the order of the list becomes the chronological order and the times are
@@ -16,11 +17,11 @@ const DEFAULT_MAX_SLOTS = 2000;
 
 // notBefore: nothing is placed before this instant (e.g. "now" when the tournament is under way); the slot grid still
 // starts at the first match of the schedule.
-export type RescheduleOptions = { fieldIds: readonly string[]; strideMinutes: number; maxSlots?: number; notBefore?: Date };
+export type RescheduleOptions = { fieldIds: readonly string[]; strideMinutes: number; maxSlots?: number; notBefore?: Date; breakMinutes?: number };
 
 export type RescheduleResult =
   | { ok: true; matches: Match[] }
-  | { ok: false; reason: "invalid_order" | "unknown_match" | "not_movable" | "no_field" | "invalid_stride" | "no_room" };
+  | { ok: false; reason: "invalid_order" | "unknown_match" | "not_movable" | "no_field" | "invalid_stride" | "no_room" | "dependency" };
 
 type Interval = readonly [number, number];
 const overlaps = (list: readonly Interval[] | undefined, start: number, end: number) => (list ?? []).some(([s, e]) => s < end && start < e);
@@ -43,6 +44,7 @@ export function rescheduleInOrder(matches: readonly Match[], order: readonly str
   const origin = Math.min(...active.map((m) => m.startsAt.getTime()));
   const stride = options.strideMinutes * MINUTE;
   const maxSlots = options.maxSlots ?? DEFAULT_MAX_SLOTS;
+  const breakMs = Math.max(0, options.breakMinutes ?? 0) * MINUTE;
 
   // what already occupies a field or a team: every active match that is not being placed
   const fieldBusy = new Map<string, Interval[]>();
@@ -58,7 +60,10 @@ export function rescheduleInOrder(matches: readonly Match[], order: readonly str
   for (const id of order) {
     const match = byId.get(id) as Match;
     const length = match.endsAt.getTime() - match.startsAt.getTime();
-    const firstSlot = Math.max(0, Math.ceil((notBefore - origin) / stride));
+    // a match never starts before the matches it depends on have ended (their new place when they move too)
+    const depEnd = Math.max(0, ...(match.after ?? []).map((dep) => (placed.get(dep)?.endsAt ?? byId.get(dep)?.endsAt)?.getTime() ?? 0));
+    const lowest = depEnd > 0 ? Math.max(notBefore, depEnd + breakMs) : notBefore;
+    const firstSlot = Math.max(0, Math.ceil((lowest - origin) / stride));
     let done = false;
     for (let slot = firstSlot; slot < firstSlot + maxSlots && !done; slot++) {
       const start = origin + slot * stride;
@@ -73,7 +78,11 @@ export function rescheduleInOrder(matches: readonly Match[], order: readonly str
     }
     if (!done) return { ok: false, reason: "no_room" };
   }
-  return { ok: true, matches: matches.map((m) => placed.get(m.id) ?? { ...m }) };
+  const result = matches.map((m) => placed.get(m.id) ?? { ...m });
+  // moving a match must not leave a match that depends on it (or that it depends on) out of order
+  const before = new Set(detectConflicts(matches).filter((c) => c.type === "dependency").map((c) => (c as { matchId: string }).matchId));
+  if (detectConflicts(result).some((c) => c.type === "dependency" && !before.has(c.matchId))) return { ok: false, reason: "dependency" };
+  return { ok: true, matches: result };
 }
 
 // A field becomes unavailable: the matches still to play ("scheduled") that sit on it move to an available field.
@@ -107,10 +116,15 @@ export function relocateOffFields(matches: readonly Match[], options: Reschedule
   for (const m of matches) if (!isInactiveMatch(m) && !moving.has(m.id)) occupy(m, m.startsAt.getTime(), m.endsAt.getTime(), m.fieldId);
 
   const placed = new Map<string, Match>();
+  const byId = new Map(matches.map((m) => [m.id, m]));
+  const breakMs = Math.max(0, options.breakMinutes ?? 0) * MINUTE;
   for (const match of stray) {
     const length = match.endsAt.getTime() - match.startsAt.getTime();
+    // never before the matches it depends on have ended (their new place when they moved)
+    const depEnd = Math.max(0, ...(match.after ?? []).map((dep) => (placed.get(dep)?.endsAt ?? byId.get(dep)?.endsAt)?.getTime() ?? 0));
+    const earliest = depEnd > 0 ? Math.max(match.startsAt.getTime(), depEnd + breakMs) : match.startsAt.getTime();
     let done = false;
-    for (let slot = 0; slot < maxSlots && !done; slot++) {
+    for (let slot = Math.max(0, Math.ceil((earliest - match.startsAt.getTime()) / stride)); slot < maxSlots && !done; slot++) {
       const start = match.startsAt.getTime() + slot * stride;
       const end = start + length;
       if (slot > 0 && (overlaps(teamBusy.get(match.teamA), start, end) || overlaps(teamBusy.get(match.teamB), start, end))) continue;
@@ -122,7 +136,11 @@ export function relocateOffFields(matches: readonly Match[], options: Reschedule
     }
     if (!done) return { ok: false, reason: "no_room" };
   }
-  return { ok: true, matches: matches.map((m) => placed.get(m.id) ?? { ...m }), movedIds: stray.map((m) => m.id) };
+  // the matches that depend on a moved one may now start too early: settle them (later, never earlier)
+  const moved = matches.map((m) => placed.get(m.id) ?? { ...m });
+  const settled = relayout(moved, { fieldIds: options.fieldIds, endOf: new Map(), baseOf: (m) => m.startsAt, breakMinutes: options.breakMinutes });
+  if (!settled) return { ok: true, matches: moved, movedIds: stray.map((m) => m.id) };
+  return { ok: true, matches: settled.matches, movedIds: [...new Set([...stray.map((m) => m.id), ...settled.movedIds])] };
 }
 
 // ---- natural re-layout around a late (or no longer late) match in progress ---------------------------------------------
@@ -157,11 +175,23 @@ function relayout(
 
   const placed = new Map<string, Match>();
   const movedIds: string[] = [];
-  const toPlay = matches
+  const sorted = matches
     .filter((m) => m.status === "scheduled")
     .sort((a, b) => options.baseOf(a).getTime() - options.baseOf(b).getTime() || a.startsAt.getTime() - b.startsAt.getTime() || a.id.localeCompare(b.id));
+  // a match is placed after the matches it depends on (those still to play are placed first): dependencies before dependents
+  const byId = new Map(matches.map((m) => [m.id, m]));
+  const pendingIds = new Set(sorted.map((m) => m.id));
+  const toPlay: Match[] = [];
+  const queue = [...sorted];
+  while (queue.length > 0) {
+    const index = queue.findIndex((m) => (m.after ?? []).every((dep) => !pendingIds.has(dep) || toPlay.some((x) => x.id === dep)));
+    const next = queue.splice(index === -1 ? 0 : index, 1)[0]; // a cycle cannot happen; the safety net keeps the order
+    toPlay.push(next);
+  }
+  const endAt = new Map<string, number>(); // the end of every match still to play, once placed
   for (const m of toPlay) {
-    const base = options.baseOf(m).getTime();
+    const depEnd = Math.max(0, ...(m.after ?? []).map((dep) => endAt.get(dep) ?? (options.endOf.get(dep) ?? byId.get(dep)?.endsAt)?.getTime() ?? 0));
+    const base = Math.max(options.baseOf(m).getTime(), depEnd > 0 ? depEnd + breakMs : 0);
     const length = m.endsAt.getTime() - m.startsAt.getTime();
     const teams = [...(teamBusy.get(m.teamA) ?? []), ...(teamBusy.get(m.teamB) ?? [])];
     // candidate starts: its base, then each moment something ends (on any available field, or for one of its teams)
@@ -180,6 +210,7 @@ function relayout(
     }
     if (!chosen) return null; // cannot happen with finite busy intervals; kept as a safety net
     occupy(m, chosen.start, chosen.start + length + breakMs, chosen.fieldId);
+    endAt.set(m.id, chosen.start + length);
     if (chosen.start !== m.startsAt.getTime() || chosen.fieldId !== m.fieldId) {
       movedIds.push(m.id);
       placed.set(m.id, { ...m, fieldId: chosen.fieldId, startsAt: new Date(chosen.start), endsAt: new Date(chosen.start + length) });

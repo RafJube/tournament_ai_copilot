@@ -18,7 +18,7 @@ const done = (id: string): never => {
 const fail = (id: string, key: string): never => redirect(`${base(id)}?error=${key}`);
 
 const countSchema = z.object({ tournamentId: z.guid(), poolCount: z.coerce.number().int().min(1).max(MAX_POOLS) });
-const generateSchema = z.object({ tournamentId: z.guid() });
+const generateSchema = z.object({ tournamentId: z.guid(), fill: z.preprocess((value) => value === "empty", z.boolean()) });
 const clearSchema = z.object({ tournamentId: z.guid(), confirm: z.preprocess((value) => value === "yes", z.boolean()) });
 
 export async function savePoolCount(formData: FormData) {
@@ -37,13 +37,13 @@ export async function savePoolCount(formData: FormData) {
 
 // (Re)creates the pools from rules.pool_count and spreads the accepted teams (registration order).
 export async function generatePools(formData: FormData) {
-  const parsed = generateSchema.safeParse({ tournamentId: formData.get("tournamentId") });
+  const parsed = generateSchema.safeParse({ tournamentId: formData.get("tournamentId"), fill: formData.get("fill") ?? undefined });
   if (!parsed.success) redirect("/dashboard");
-  const { tournamentId } = parsed.data;
+  const { tournamentId, fill } = parsed.data; // fill: complete with empty teams up to the wanted number of teams
   await requireTournamentRole(tournamentId, "organizer");
 
   const { t } = await getI18n();
-  const failure = await rebuildPools(tournamentId, t.planning.poolPrefix);
+  const failure = await rebuildPools(tournamentId, t.planning.poolPrefix, fill ? { fill: { teamPrefix: t.planning.emptyTeamPrefix } } : {});
   if (failure) fail(tournamentId, failure);
   done(tournamentId);
 }
@@ -61,6 +61,9 @@ export async function clearScheduleFromPools(formData: FormData) {
   if (matches.some((m) => isStartedMatch(m.status))) fail(tournamentId, "locked");
   const { error } = await supabase.from("matches").delete().eq("tournament_id", tournamentId);
   if (error) fail(tournamentId, "generic");
+  // the pools of the later rounds only exist with their matches (migration 0024: pools.tour; before it nothing to delete)
+  const laterPools = await supabase.from("pools").delete().eq("tournament_id", tournamentId).gt("tour", 1);
+  if (laterPools.error && laterPools.error.code !== "42703") fail(tournamentId, "generic");
   revalidatePath(`/organizer/${tournamentId}`, "layout");
   redirect(base(tournamentId));
 }

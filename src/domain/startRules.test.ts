@@ -7,6 +7,10 @@ const m = (id: string, a: string, b: string, field: string | null, start: Date, 
   ({ id, poolId: "p", fieldId: field, teamA: a, teamB: b, startsAt: start, endsAt: new Date(start.getTime() + 15 * 60_000), status, ...extra });
 
 describe("canStartMatch", () => {
+  it("is impossible while a team is not known yet (a match of a later round)", () => {
+    expect(canStartMatch([m("n1", "ref:rank:1:0:1", "d", "f1", at(9))], "n1")).toBe(false);
+    expect(canStartMatch([m("n1", "c", "ref:win:2:1:0:0", "f1", at(9))], "n1")).toBe(false);
+  });
   it("is possible for the next match of a field when the previous one is finished", () => {
     const list = [m("p1", "a", "b", "f1", at(9), "done"), m("n1", "c", "d", "f1", at(9, 20))];
     expect(canStartMatch(list, "n1")).toBe(true);

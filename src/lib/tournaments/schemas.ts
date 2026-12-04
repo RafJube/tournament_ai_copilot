@@ -46,7 +46,9 @@ export type CreateTournamentInput = z.infer<typeof createTournamentSchema>;
 // screen, where adding or removing a field keeps the schedule consistent).
 export const updateTournamentSchema = tournamentFields
   .omit({ fieldCount: true })
-  .extend({ tournamentId: z.guid() })
+  .extend({
+    tournamentId: z.guid(),
+  })
   .refine(endAfterStart, endAfterStartIssue);
 export type UpdateTournamentInput = z.infer<typeof updateTournamentSchema>;
 

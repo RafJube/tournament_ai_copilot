@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AiResponse } from "@/domain/formatProposals";
 import {
+  applyWishPriority,
   buildProposalRequest,
   buildStoredResult,
   callFormatWebhook,
@@ -26,10 +27,15 @@ const source = {
 const SECRET = "s".repeat(32);
 
 describe("buildProposalRequest", () => {
+  it("sends what the organizer fixed about the rounds, and \"I don't know\" as null", () => {
+    const r = buildProposalRequest({ ...source, tournament: { ...source.tournament, rules: { break_minutes: 10, rounds: { count: null, list: [] } } } });
+    expect(r.tournament.rounds).toEqual({ count: null, list: [] });
+  });
+
   it("carries the form constraints, the sport rules and the wish, and nothing personal", () => {
     const r = buildProposalRequest(source);
     expect(r).toEqual({
-      tournament: { name: "Open", capacity: 16, fieldCount: 4, minBreakMinutes: 10, timeBudgetMinutes: null },
+      tournament: { name: "Open", capacity: 16, fieldCount: 4, minBreakMinutes: 10, rounds: { count: 1, list: [] }, timeBudgetMinutes: null, startsAt: null, endsAt: null },
       sport: { slug: "volleyball", name: "Volleyball", defaultRules: volley, ruleLimits: limits },
       description: "4 poules, 5 sets",
       locale: "fr",
@@ -62,7 +68,7 @@ describe("desired end time", () => {
     // 2 pools of 8 take far longer than 8 pools of 2 on 4 fields: pick a budget between the two
     const request = buildProposalRequest({ ...source, tournament: { ...source.tournament, startsAt: "2027-06-12T07:00:00Z", endsAt: "2027-06-12T12:00:00Z" } });
     const ai: AiResponse = {
-      interpreted: { rules: {}, notes: [] },
+      interpreted: { rules: {}, tournament: {}, notes: [] },
       proposals: [
         { title: "Long", summary: "2 poules de 8", rules: { pool_count: 2, match_duration_minutes: 45 }, wish_fit: "alternative", deviations: [] },
         { title: "Court", summary: "8 poules de 2", rules: { pool_count: 8, match_duration_minutes: 20, break_minutes: 5 }, wish_fit: "alternative", deviations: [] },
@@ -86,7 +92,7 @@ describe("desired end time", () => {
 });
 
 const goodBody: AiResponse = {
-  interpreted: { rules: { pool_count: 4, scoring: { sets_to_win: 5 } }, notes: ["4 poules, 5 sets demandés"] },
+  interpreted: { rules: { pool_count: 4, scoring: { sets_to_win: 5 } }, tournament: {}, notes: ["4 poules, 5 sets demandés"] },
   proposals: [
     { title: "Fidèle", summary: "4 poules", rules: { pool_count: 4, scoring: { sets_to_win: 5 } }, wish_fit: "partial", deviations: ["3 sets au lieu de 5"] },
     { title: "Court", summary: "2 poules", rules: { pool_count: 2 }, wish_fit: "alternative", deviations: ["moins de poules"] },
@@ -239,5 +245,63 @@ describe("error keys", () => {
     expect(webhookErrorKey("invalid_response")).toBe("badOutput");
     expect(insertErrorKey({ message: "ai_quota_reached" })).toBe("quota");
     expect(insertErrorKey({ message: "other" })).toBe("generic");
+  });
+});
+
+describe("the description wins over the fields (applyWishPriority)", () => {
+  const base = buildProposalRequest({ ...source, tournament: { ...source.tournament, startsAt: "2027-06-12T07:00:00Z", endsAt: "2027-06-12T15:00:00Z", rules: { break_minutes: 10, rounds: { count: 1, list: [] } } } });
+  const interpreted = (tournament: AiResponse["interpreted"]["tournament"], rules: AiResponse["interpreted"]["rules"] = {}): AiResponse["interpreted"] => ({ rules, tournament, notes: [] });
+
+  it("uses the number of teams the description states, and says the field is corrected", () => {
+    const { request, corrections } = applyWishPriority(base, interpreted({ capacity: 24 }));
+    expect(request.tournament.capacity).toBe(24);
+    expect(corrections).toEqual([{ field: "capacity", from: base.tournament.capacity, to: 24 }]);
+  });
+  it("uses the start and the end the description states, and the time available follows", () => {
+    const { request, corrections } = applyWishPriority(base, interpreted({ starts_at: "2027-06-12T10:00", ends_at: "2027-06-12T18:00" }));
+    expect(request.tournament.startsAt).toBe("2027-06-12T10:00");
+    expect(request.tournament.timeBudgetMinutes).toBe(8 * 60);
+    expect(corrections.map((c) => c.field)).toEqual(["starts_at", "ends_at"]);
+  });
+  it("ignores an end that is not after the start (the fields stay)", () => {
+    const { request, corrections } = applyWishPriority(base, interpreted({ starts_at: "2027-06-12T20:00" }));
+    expect(request.tournament.startsAt).toBe(base.tournament.startsAt);
+    expect(corrections).toEqual([]);
+  });
+  it("ignores a date it cannot read", () => {
+    expect(applyWishPriority(base, interpreted({ starts_at: "2027-02-31T10:00" })).corrections).toEqual([]);
+  });
+  it("lets the rounds of the description win over the rounds of the fields, keeping the fields where it says nothing", () => {
+    const fields = buildProposalRequest({ ...source, tournament: { ...source.tournament, rules: { break_minutes: 10, rounds: { count: 1, list: [{ type: "pools", qualifiers: 3 }] } } } });
+    const { request, corrections } = applyWishPriority(fields, interpreted({}, { rounds: { count: 2, list: [{}, { type: "knockout", size: 8 }] } }));
+    expect(request.tournament.rounds?.count).toBe(2);
+    expect(request.tournament.rounds?.list[0]).toMatchObject({ type: "pools", qualifiers: 3 }); // kept: the description did not say
+    expect(request.tournament.rounds?.list[1]).toMatchObject({ type: "knockout", size: 8 });
+    expect(corrections.map((c) => c.field)).toEqual(["rounds"]);
+  });
+  it("changes nothing when the description says nothing", () => {
+    const { request, corrections } = applyWishPriority(base, interpreted({}));
+    expect(request).toEqual(base);
+    expect(corrections).toEqual([]);
+  });
+  it("computes the stored proposals with what the description states (24 teams, not the field's)", () => {
+    const ai: AiResponse = { interpreted: interpreted({ capacity: 24 }), proposals: [{ title: "T", summary: "S", rules: { pool_count: 4 }, wish_fit: "full", deviations: [] }] };
+    const stored = buildStoredResult(ai, base);
+    expect(stored.accepted[0].feasibility.teams).toBe(24);
+  });
+});
+
+describe("callFormatWebhook: why an answer was refused (admin detail)", () => {
+  it("passes the reason, the length and the end of a model output that could not be read", async () => {
+    const result = await callFormatWebhook(buildProposalRequest(source), { url: "https://n8n.example/webhook/x", secret: SECRET, fetchImpl: (async () =>
+      new Response(JSON.stringify({ error: "invalid_output", reason: "truncated", length: 1800, end: 'ds":["a"],"deviat' }), { status: 200 })) as unknown as typeof fetch });
+    expect(result).toMatchObject({ ok: false, reason: "invalid_output" });
+    if (!result.ok) expect(result.detail).toContain("truncated, 1800 characters, ends with:");
+  });
+  it("keeps the short message when the workflow gives no reason (an older Parse node)", async () => {
+    const result = await callFormatWebhook(buildProposalRequest(source), { url: "https://n8n.example/webhook/x", secret: SECRET, fetchImpl: (async () =>
+      new Response(JSON.stringify({ error: "invalid_output" }), { status: 200 })) as unknown as typeof fetch });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.detail).toBe("the workflow could not read the model output as JSON");
   });
 });

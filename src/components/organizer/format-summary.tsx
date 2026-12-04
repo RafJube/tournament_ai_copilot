@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { compareFormatWithPlanning, estimateFeasibility, resolveRules, summarizeFormat } from "@/domain";
+import { compareFormatWithPlanning, effectiveRounds, estimateFeasibility, resolveRules, summarizeFormat } from "@/domain";
 import { FormatIllustration } from "@/components/organizer/format-illustration";
 import { storedResultSchema } from "@/lib/formats/pipeline";
 import { getI18n } from "@/lib/i18n/server";
@@ -48,6 +48,7 @@ export async function FormatSummary({ tournamentId, planning, showEditLink = tru
   const hasPlan = summary.scheduledMatches > 0 && summary.scheduleMinutes !== null;
 
   // what exists when there is something, otherwise an estimate for the capacity
+  // before any pool or match exists: the whole tournament, every round, is estimated for the capacity
   const teamsBasis = planning.tournament.capacity ?? accepted.length;
   const estimate = estimateFeasibility(rules, teamsBasis, Math.max(fieldCount, 1));
   const poolSizes = planning.pools.length > 0
@@ -62,6 +63,9 @@ export async function FormatSummary({ tournamentId, planning, showEditLink = tru
     summary.scoring.pointsPerSet !== undefined ? t.planning.summary.pointsPerSet.replace("{n}", String(summary.scoring.pointsPerSet)) : null,
     summary.scoring.pointsToWin !== undefined ? t.planning.summary.pointsToWin.replace("{n}", String(summary.scoring.pointsToWin)) : null,
   ].filter((part): part is string => part !== null);
+  // the rounds, when there are several: one tag each
+  const plan = effectiveRounds(rules.rounds, rules.pool_count);
+  if (plan.length > 1) plan.forEach((r) => scoring.unshift(`${f.illustration.roundTag.replace("{n}", String(r.tour)).replace("{type}", r.type === "pools" ? t.planning.finals.tourPools : t.planning.finals.tourKnockout)}`));
 
   // the time the organizer wants (desired end - start) against the real or estimated duration
   const endsAt = await loadEndsAt(planning.supabase, tournamentId);

@@ -5,7 +5,9 @@ export type Conflict =
   | { type: "same_team"; matchId: string }
   | { type: "field_unavailable"; matchId: string; fieldId: string }
   | { type: "field_overlap"; matchIds: [string, string]; fieldId: string }
-  | { type: "team_overlap"; matchIds: [string, string]; teamId: string };
+  | { type: "team_overlap"; matchIds: [string, string]; teamId: string }
+  // a match starts before a match whose result it needs has ended (a later round placed before the matches it depends on)
+  | { type: "dependency"; matchId: string; dependsOn: string };
 
 type Options = { unavailableFieldIds?: ReadonlySet<string> | readonly string[] };
 
@@ -29,6 +31,15 @@ export function detectConflicts(matches: readonly Match[], options: Options = {}
     if (m.status === "scheduled" && m.fieldId && unavailable.has(m.fieldId)) {
       conflicts.push({ type: "field_unavailable", matchId: m.id, fieldId: m.fieldId });
     }
+  }
+
+  // a match of a later round never starts before the matches it depends on are over
+  const byId = new Map(matches.map((m) => [m.id, m]));
+  for (const m of active) {
+    if (m.status !== "scheduled") continue;
+    // one conflict per match (the first match it comes before), however many matches it waits for
+    const early = (m.after ?? []).find((id) => { const dep = byId.get(id); return dep && !isInactiveMatch(dep) && m.startsAt < dep.endsAt; });
+    if (early) conflicts.push({ type: "dependency", matchId: m.id, dependsOn: early });
   }
 
   for (let i = 0; i < active.length; i++) {

@@ -43,8 +43,8 @@ export function serializeSchedule(t: PublicTournament, opts: { team?: string | n
   const all = t.matches.map((m) => ({
     pool: m.poolId ? (poolName.get(m.poolId) ?? null) : null,
     field: m.fieldName,
-    teamA: m.teamA,
-    teamB: m.teamB,
+    teamA: m.teamA || "À déterminer",
+    teamB: m.teamB || "À déterminer",
     date: formatDate(m.startsAt, locale),
     startTime: formatTime(m.startsAt, locale),
     endTime: formatTime(m.endsAt, locale),

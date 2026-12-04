@@ -63,9 +63,17 @@ describe("aiResponseSchema", () => {
   });
   it("tolerates an omitted interpretation or an omitted part of it (informational only)", () => {
     const p = [proposal({ pool_count: 2 })];
-    expect(aiResponseSchema.parse({ proposals: p }).interpreted).toEqual({ rules: {}, notes: [] });
-    expect(aiResponseSchema.parse({ interpreted: { notes: ["ok"] }, proposals: p }).interpreted).toEqual({ rules: {}, notes: ["ok"] });
-    expect(aiResponseSchema.parse({ interpreted: {}, proposals: p }).interpreted).toEqual({ rules: {}, notes: [] });
+    expect(aiResponseSchema.parse({ proposals: p }).interpreted).toEqual({ rules: {}, tournament: {}, notes: [] });
+    expect(aiResponseSchema.parse({ interpreted: { notes: ["ok"] }, proposals: p }).interpreted).toEqual({ rules: {}, tournament: {}, notes: ["ok"] });
+    expect(aiResponseSchema.parse({ interpreted: {}, proposals: p }).interpreted).toEqual({ rules: {}, tournament: {}, notes: [] });
+  });
+  it("reads what the description states about the tournament, and refuses anything else there", () => {
+    const p = [proposal({ pool_count: 2 })];
+    const ok = aiResponseSchema.parse({ interpreted: { tournament: { starts_at: "2027-06-12T09:00", capacity: 24 } }, proposals: p });
+    expect(ok.interpreted.tournament).toEqual({ starts_at: "2027-06-12T09:00", capacity: 24 });
+    expect(aiResponseSchema.safeParse({ interpreted: { tournament: { starts_at: "demain 9h" } }, proposals: p }).success).toBe(false);
+    expect(aiResponseSchema.safeParse({ interpreted: { tournament: { venue: "Gymnase" } }, proposals: p }).success).toBe(false);
+    expect(aiResponseSchema.safeParse({ interpreted: { tournament: { capacity: 1 } }, proposals: p }).success).toBe(false);
   });
   it("still refuses an interpretation with unknown keys or invalid values", () => {
     const p = [proposal({ pool_count: 2 })];
@@ -186,5 +194,74 @@ describe("validateProposals", () => {
     expect(list.accepted).toEqual([]);
     expect(list.rejected).toHaveLength(1);
     expect(list.rejected[0].reason).toBe("infeasible");
+  });
+});
+
+describe("rounds in the proposals", () => {
+  const twoRounds = { pool_count: 4, rounds: { count: 2, list: [{ qualifiers: 2 }, { type: "knockout", brackets: 1 }] } };
+
+  it("lets the model propose rounds when the organizer left them to the AI", () => {
+    const result = validateProposal(proposal(twoRounds), sport, { ...constraints, rounds: { count: null, list: [] } });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.rules.rounds.count).toBe(2);
+    // 4 pools of 4: the first 2 of each pool (8 teams) play a bracket of 7 matches, on top of the 24 pool matches
+    expect(result.feasibility.matchCount).toBe(24 + 7);
+  });
+  it("makes the rounds longer than the pools alone", () => {
+    const pools = estimateFeasibility(resolveRules(volley, { pool_count: 4 }), 16, 4);
+    const both = estimateFeasibility(resolveRules(volley, twoRounds), 16, 4);
+    expect(both!.totalMinutes).toBeGreaterThan(pools!.totalMinutes);
+  });
+  it("keeps what the organizer fixed, whatever the model proposes", () => {
+    const result = validateProposal(proposal(twoRounds), sport, { ...constraints, rounds: { count: 1, list: [] } });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.rules.rounds.count).toBe(1);
+  });
+  it("fills only the fields left to the AI", () => {
+    const fixed = { count: 2, list: [{ qualifiers: 3 }, { type: "knockout" as const }] };
+    const result = validateProposal(proposal({ pool_count: 4, rounds: { count: 2, list: [{ qualifiers: 1 }, { type: "knockout", brackets: 2 }] } }), sport, { ...constraints, rounds: fixed });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.rules.rounds.list[0].qualifiers).toBe(3); // the organizer's
+    expect(result.rules.rounds.list[1].brackets).toBe(2); // the AI's: left open
+  });
+  it("refuses rounds that make no sense (a bracket before the last round)", () => {
+    const bad = { pool_count: 4, rounds: { count: 3, list: [{}, { type: "knockout" }, {}] } };
+    expect(validateProposal(proposal(bad), sport, { ...constraints, rounds: { count: null, list: [] } })).toEqual({ ok: false, reason: "invalid_rules" });
+  });
+  it("refuses a proposal where too few teams go through", () => {
+    // capacity 2 = a single pool of 2 teams; 1 qualifier = a single team goes through: nobody to play the bracket
+    const result = validateProposal(proposal({ pool_count: 1, rounds: { count: 2, list: [{ qualifiers: 1 }, { type: "knockout" }] } }), sport, { ...constraints, capacity: 2, rounds: { count: null, list: [] } });
+    expect(result).toEqual({ ok: false, reason: "infeasible" });
+  });
+
+  describe("the size of the bracket (1/16, 1/8, 1/4, 1/2), chosen by the AI", () => {
+    const sized = (size: number, pools = 4) => ({ pool_count: pools, rounds: { count: 2, list: [{ type: "pools", qualifiers: 2 }, { type: "knockout", brackets: 1, size }] } });
+    it("accepts a bracket size and counts the matches of a complete bracket (16 teams, size 8: 24 pool matches + 7)", () => {
+      const result = validateProposal(proposal(sized(8)), sport, { ...constraints, rounds: { count: null, list: [] } });
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.feasibility.matchCount).toBe(24 + 7);
+    });
+    it("a bigger bracket takes more matches (size 16 = 1/8 finals: 15 matches)", () => {
+      const result = validateProposal(proposal(sized(16)), sport, { ...constraints, rounds: { count: null, list: [] } });
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.feasibility.matchCount).toBe(24 + 15);
+    });
+    it("brings the size back to what the teams allow (capacity 16: no 1/16 of 32 teams)", () => {
+      const result = validateProposal(proposal(sized(32)), sport, { ...constraints, rounds: { count: null, list: [] } });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.rules.rounds.list[1].size).toBe(16);
+      expect(result.adjustments).toContainEqual({ key: "rounds.size", from: 32, to: 16, reason: "pool_size" });
+    });
+    it("refuses a size that is not a power of two", () => {
+      expect(validateProposal(proposal(sized(6)), sport, { ...constraints, rounds: { count: null, list: [] } })).toEqual({ ok: false, reason: "invalid_rules" });
+    });
+    it("keeps the size the organizer fixed", () => {
+      const result = validateProposal(proposal(sized(16)), sport, { ...constraints, rounds: { count: 2, list: [{}, { type: "knockout", size: 4 }] } });
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.rules.rounds.list[1].size).toBe(4);
+    });
   });
 });

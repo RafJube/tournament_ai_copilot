@@ -8,6 +8,8 @@ import { requireTournamentRole } from "@/lib/auth/guards";
 import { loadPlanning, toDomainMatch } from "@/lib/organizer/load";
 import { planRegeneration } from "@/lib/organizer/regenerate";
 import { rebuildSchedule } from "@/lib/organizer/planning";
+import { getI18n } from "@/lib/i18n/server";
+import { resolveReferencesQuietly } from "@/lib/organizer/rounds";
 
 const base = (id: string) => `/organizer/${id}/schedule`;
 // `anchor` = a match id: the page comes back on that match (not at the top of the page)
@@ -40,7 +42,8 @@ export async function generateScheduleAction(formData: FormData) {
   const { tournamentId } = parsed.data;
   await requireTournamentRole(tournamentId, "organizer");
 
-  const failure = await rebuildSchedule(tournamentId);
+  const { t } = await getI18n();
+  const failure = await rebuildSchedule(tournamentId, t.planning.poolPrefix);
   if (failure) fail(tournamentId, failure);
   done(tournamentId, true);
 }
@@ -55,6 +58,9 @@ export async function clearScheduleAction(formData: FormData) {
   if (matches.some((m) => isStartedMatch(m.status))) fail(tournamentId, "locked");
   const { error } = await supabase.from("matches").delete().eq("tournament_id", tournamentId);
   if (error) fail(tournamentId, "generic");
+  // the pools of the later rounds only exist with their matches (migration 0024: pools.tour; before it nothing to delete)
+  const laterPools = await supabase.from("pools").delete().eq("tournament_id", tournamentId).gt("tour", 1);
+  if (laterPools.error && laterPools.error.code !== "42703") fail(tournamentId, "generic");
   done(tournamentId);
 }
 
@@ -78,6 +84,7 @@ export async function setMatchCancelledAction(formData: FormData) {
   }
   const { error } = await supabase.from("matches").update({ status: cancel === "true" ? "cancelled" : "scheduled" }).eq("id", matchId).eq("tournament_id", tournamentId);
   if (error) fail(tournamentId, isConflict(error) ? "conflict" : "generic", matchId);
+  await resolveReferencesQuietly(tournamentId); // a cancelled match counts as finished for the pools
   done(tournamentId, false, matchId);
 }
 
@@ -89,7 +96,7 @@ export async function setMatchCancelledAction(formData: FormData) {
 // `detail` names the technical reason of a refusal (a code, never data): it lets a failure be understood and reported.
 export type ReorderResult =
   | { ok: true; updated: number } // updated = how many matches changed time or field
-  | { ok: false; error: "notMovable" | "invalid" | "stale" | "conflict" | "noRoom" | "noField" | "missingMigration" | "generic"; detail?: string };
+  | { ok: false; error: "notMovable" | "invalid" | "stale" | "conflict" | "noRoom" | "noField" | "dependency" | "missingMigration" | "generic"; detail?: string };
 
 const reorderSchema = z.object({ tournamentId: z.guid(), order: z.array(z.guid()).min(1).max(2000) });
 
@@ -113,11 +120,18 @@ export async function reorderSchedule(input: unknown): Promise<ReorderResult> {
   const stride = inferScheduleTiming(current)?.slotMinutes ?? rules.match_duration_minutes + rules.break_minutes;
   const fieldIds = fields.filter((f) => f.is_available).map((f) => f.id);
 
-  const result = rescheduleInOrder(current, order, { fieldIds, strideMinutes: stride });
+  // a match of a later round never goes before the end of the rounds that come first (and the break after them)
+  const roundOf = new Map(matches.map((m) => [m.id, m.tour ?? 1]));
+  const firstRound = Math.min(...order.map((id) => roundOf.get(id) ?? 1));
+  const earlierEnd = Math.max(0, ...matches.filter((m) => (m.tour ?? 1) < firstRound && m.status !== "cancelled").map((m) => new Date(m.ends_at).getTime()));
+  const notBefore = earlierEnd > 0 ? new Date(earlierEnd + rules.break_minutes * 60_000) : undefined;
+
+  const result = rescheduleInOrder(current, order, { fieldIds, strideMinutes: stride, notBefore, breakMinutes: rules.break_minutes });
   if (!result.ok) {
     if (result.reason === "not_movable") return { ok: false, error: "notMovable" };
     if (result.reason === "no_field") return { ok: false, error: "noField" };
     if (result.reason === "no_room") return { ok: false, error: "noRoom" };
+    if (result.reason === "dependency") return { ok: false, error: "dependency" };
     // an id that is not in the schedule any more: the list on screen is out of date (regenerated meanwhile)
     if (result.reason === "unknown_match") return { ok: false, error: "stale", detail: result.reason };
     return { ok: false, error: "invalid", detail: result.reason };
@@ -174,7 +188,7 @@ export async function relocateFieldMatchesAction(formData: FormData) {
   const stride = inferScheduleTiming(current)?.slotMinutes ?? rules.match_duration_minutes + rules.break_minutes;
   const fieldIds = fields.filter((f) => f.is_available).map((f) => f.id);
 
-  const result = relocateOffFields(current, { fieldIds, strideMinutes: stride });
+  const result = relocateOffFields(current, { fieldIds, strideMinutes: stride, breakMinutes: breakOf(tournament) });
   if (!result.ok) return fail(tournamentId, result.reason === "no_field" ? "relocateNoField" : result.reason === "no_room" ? "relocateNoRoom" : "generic");
   if (result.movedIds.length === 0) done(tournamentId);
 

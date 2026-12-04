@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { resolveReferencesQuietly } from "@/lib/organizer/rounds";
 import { z } from "zod";
 import { redirect } from "next/navigation";
 import { requireTournamentRole } from "@/lib/auth/guards";
@@ -88,6 +89,7 @@ export async function forfeitTeam(formData: FormData) {
       if (plan.endBefore && plan.endAfter) gain = Math.max(0, Math.round((plan.endBefore.getTime() - plan.endAfter.getTime()) / 60_000));
     }
   }
+  await resolveReferencesQuietly(parsed.data.tournamentId); // forfeited matches count as played
   revalidatePath(base);
   revalidatePath(`/organizer/${parsed.data.tournamentId}`, "layout");
   redirect(`${base}?forfeited=${typeof data === "number" ? data : 0}&replanned=${replanned}&gain=${gain}${replanFailed ? `&replanFailed=${replanFailed}` : ""}`);
@@ -110,7 +112,26 @@ export async function cancelForfeit(formData: FormData) {
 
   const { data, error } = await supabase.rpc("cancel_forfeit", { p_team_id: parsed.data.teamId, p_items: plan.items });
   if (error) redirect(`${base}?error=${teamErrorKey(error)}`);
+  await resolveReferencesQuietly(parsed.data.tournamentId);
   revalidatePath(base);
   revalidatePath(`/organizer/${parsed.data.tournamentId}`, "layout");
   redirect(`${base}?forfeitCancelled=${typeof data === "number" ? data : 0}`);
+}
+
+// A registered team takes the place of an empty team: its pool, its position and its matches (replace_placeholder, one transaction).
+const replaceSchema = z.object({ tournamentId: z.guid(), teamId: z.guid(), placeholderId: z.guid() });
+export async function replaceEmptyTeam(formData: FormData) {
+  const parsed = replaceSchema.safeParse({ tournamentId: formData.get("tournamentId"), teamId: formData.get("teamId"), placeholderId: formData.get("placeholderId") });
+  if (!parsed.success) redirect("/dashboard");
+  const { tournamentId, teamId, placeholderId } = parsed.data;
+  await requireTournamentRole(tournamentId, "organizer");
+  const base = `/organizer/${tournamentId}/teams`;
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("replace_placeholder", { p_tournament_id: tournamentId, p_placeholder_id: placeholderId, p_team_id: teamId });
+  if (error) {
+    const missing = error.code === "PGRST202" || error.code === "42883";
+    redirect(`${base}?error=${missing ? "needMigration" : error.message.includes("matches_started") ? "started" : error.message.includes("tournament_full") ? "full" : "generic"}`);
+  }
+  revalidatePath(`/organizer/${tournamentId}`, "layout");
+  redirect(base);
 }

@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { MAX_POOLS } from "./pools";
+import { MAX_ROUNDS } from "./rounds";
 
 // Sport-agnostic rules. Sport specifics (e.g. volleyball sets) live in data (disciplines.default_rules),
 // never in code. `scoring` is kept open: only the engine parts that need it will read it later.
@@ -8,6 +10,26 @@ export const rulesSchema = z.object({
   match_duration_minutes: z.number().int().min(1).max(600),
   break_minutes: z.number().int().min(0).max(240).default(0),
   scoring: z.object({ type: z.string() }).catchall(z.unknown()).optional(),
+  // the rounds (tours) of the tournament; see rounds.ts. `count` null = "I don't know" (left to the AI: until it decides, one round
+  // of pools); `list[i]` describes round i + 1 (type, pools, qualifiers per pool for the next round, brackets); null = "I don't know".
+  rounds: z
+    .object({
+      count: z.number().int().min(1).max(MAX_ROUNDS).nullable().default(1),
+      list: z
+        .array(
+          z.object({
+            type: z.enum(["pools", "knockout"]).nullable().default(null),
+            pools: z.number().int().min(1).max(MAX_POOLS).nullable().default(null),
+            qualifiers: z.number().int().min(1).max(16).nullable().default(null),
+            brackets: z.union([z.literal(1), z.literal(2)]).nullable().default(null),
+            // direct elimination: number of teams the bracket starts with (a power of two: 4 = semi-finals, 8 = quarter-finals...)
+            size: z.number().int().min(2).max(64).nullable().default(null),
+          }),
+        )
+        .max(MAX_ROUNDS)
+        .default([]),
+    })
+    .default({ count: 1, list: [] }),
   standings: z
     .object({
       win: z.number().default(3),

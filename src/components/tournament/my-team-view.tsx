@@ -2,6 +2,7 @@ import { AutoFilterForm } from "@/components/ui/auto-filter-form";
 import { formatDate, formatTime } from "@/lib/format";
 import { poolColor } from "@/lib/poolColors";
 import { getI18n } from "@/lib/i18n/server";
+import { publicLabelers } from "@/lib/tournaments/publicLabels";
 import type { PublicTournament } from "@/lib/tournaments/public";
 import { MatchCard } from "./matches-view";
 import type { PoolStandings } from "./standings";
@@ -9,6 +10,7 @@ import type { PoolStandings } from "./standings";
 // "My team": pick a team (no account needed), see the next match big, then every match of the team
 export async function MyTeamView({ tournament, teamId, groups }: { tournament: PublicTournament; teamId: string; groups: PoolStandings[] }) {
   const { t, locale } = await getI18n();
+  const labels = publicLabelers(tournament, t, locale);
   const teams = [...tournament.pools.flatMap((p) => p.teams), ...tournament.unassignedTeams].sort((a, b) => a.name.localeCompare(b.name));
   const team = teams.find((x) => x.id === teamId);
   const mine = team ? tournament.matches.filter((m) => m.teamAId === team.id || m.teamBId === team.id) : [];
@@ -64,7 +66,7 @@ export async function MyTeamView({ tournament, teamId, groups }: { tournament: P
             )}
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {mine.map((m) => <MatchCard key={m.id} m={m} highlight={team.id} poolName={m.poolId ? poolName.get(m.poolId) : undefined} poolIndex={m.poolId ? poolIndex.get(m.poolId) : null} />)}
+            {mine.map((m) => <MatchCard key={m.id} m={m} highlight={team.id} names={[labels.teamA(m), labels.teamB(m)]} poolName={m.poolId ? poolName.get(m.poolId) : labels.roundLabel(m)} poolIndex={m.poolId ? poolIndex.get(m.poolId) : null} />)}
           </div>
         </>
       )}

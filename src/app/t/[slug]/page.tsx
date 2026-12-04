@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { Button } from "@/components/ui/button";
 import { ChatWidget } from "@/components/tournament/chat-widget";
 import { LiveRefresh } from "@/components/tournament/live-refresh";
+import { Bracket } from "@/components/tournament/bracket";
 import { MatchesView } from "@/components/tournament/matches-view";
 import { MyTeamView } from "@/components/tournament/my-team-view";
 import { OverallStandings, Standings, type PoolStandings } from "@/components/tournament/standings";
@@ -51,8 +52,8 @@ async function TournamentContent({ params, searchParams }: { params: PageProps<"
           const rows = computeStandings(
             pool.teams.map((team) => team.id),
             tournament.matches
-              .filter((m) => m.poolId === pool.id)
-              .map((m) => ({ teamA: m.teamAId, teamB: m.teamBId, scoreA: m.scoreA, scoreB: m.scoreB, status: m.status, sets: m.sets, forfeitBy: m.forfeitTeamId })),
+              .filter((m) => m.poolId === pool.id && m.teamAId !== null && m.teamBId !== null)
+              .map((m) => ({ teamA: m.teamAId as string, teamB: m.teamBId as string, scoreA: m.scoreA, scoreB: m.scoreB, status: m.status, sets: m.sets, forfeitBy: m.forfeitTeamId })),
             tournament.standings!.rules,
             tournament.standings!.kind,
             (id) => names.get(id) ?? id,
@@ -137,7 +138,7 @@ async function TournamentContent({ params, searchParams }: { params: PageProps<"
         {tab === "matches" ? (
           <>
             <div className="flex justify-end"><LiveRefresh tournamentId={tournament.id} liveLabel={t.tournament.live} /></div>
-            <MatchesView tournament={tournament} teamId={teamId} hidePlayed={one(query.hide) === "1"} />
+            <MatchesView tournament={tournament} teamId={teamId} hidePlayed={one(query.hide) === "1"} view={one(query.view) === "rounds" ? "rounds" : "all"} />
           </>
         ) : null}
         {tab === "standings" ? (
@@ -151,7 +152,7 @@ async function TournamentContent({ params, searchParams }: { params: PageProps<"
             <p className="rounded-xl bg-muted p-8 text-center text-muted-foreground">{t.tournament.standings.none}</p>
           )
         ) : null}
-        {tab === "finals" ? <p className="rounded-xl bg-muted p-8 text-center text-muted-foreground">{t.tournament.finalsNone}</p> : null}
+        {tab === "finals" ? <Bracket tournament={tournament} /> : null}
         {tab === "teams" ? <Teams pools={tournament.pools} unassignedTeams={tournament.unassignedTeams} /> : null}
         {tab === "myteam" ? <MyTeamView tournament={tournament} teamId={teamId} groups={standingGroups} /> : null}
       </main>

@@ -2,6 +2,8 @@ import type { Query, SectionProps } from "./types";
 import { loadTournamentExtras } from "@/lib/tournaments/endsAt";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { DeleteTournament } from "@/components/organizer/delete-tournament";
+import { RoundsFields } from "@/components/organizer/rounds-fields";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -33,6 +35,10 @@ export async function SettingsSection({ id, query: rawQuery, own }: SectionProps
   ]);
   if (!tournament) notFound();
   const { endsAt, showOverallRanking } = await loadTournamentExtras(supabase, id);
+  const [{ count: teamCount }, { count: matchCount }] = await Promise.all([
+    supabase.from("teams").select("id", { count: "exact", head: true }).eq("tournament_id", id).eq("is_placeholder", false),
+    supabase.from("matches").select("id", { count: "exact", head: true }).eq("tournament_id", id),
+  ]);
 
   const s = t.organizer.settings;
   const c = t.organizer.create;
@@ -44,6 +50,16 @@ export async function SettingsSection({ id, query: rawQuery, own }: SectionProps
     typeof tournament.rules === "object" && tournament.rules !== null && !Array.isArray(tournament.rules)
       ? Number((tournament.rules as Record<string, unknown>).break_minutes ?? 0)
       : 0;
+  // the rounds as written (null = "I don't know"), for the form
+  const rawRules = (typeof tournament.rules === "object" && tournament.rules !== null && !Array.isArray(tournament.rules) ? tournament.rules : {}) as Record<string, unknown>;
+  const rawRounds = (typeof rawRules.rounds === "object" && rawRules.rounds !== null ? rawRules.rounds : {}) as { count?: number | null; list?: Record<string, unknown>[] };
+  const roundsCount = rawRounds.count === null ? "auto" : String(rawRounds.count ?? 1);
+  const str = (v: unknown) => (typeof v === "number" ? String(v) : "");
+  const roundValues = Array.from({ length: 4 }, (_, i) => {
+    const r = rawRounds.list?.[i] ?? {};
+    return { type: typeof r.type === "string" ? r.type : "", pools: str(r.pools), qualifiers: str(r.qualifiers), brackets: str(r.brackets), size: str(r.size) };
+  });
+  const firstRoundPoolCount = typeof rawRules.pool_count === "number" ? rawRules.pool_count : 1;
   const editErrorKey = (Object.keys(s.edit.errors) as (keyof typeof s.edit.errors)[]).find((k) => k === query.editError);
 
   const readOnlyDetails = (
@@ -113,7 +129,7 @@ export async function SettingsSection({ id, query: rawQuery, own }: SectionProps
       ) : null}
 
       {started || canEdit ? (
-        <form action={updateTournamentDetails} className="flex flex-col gap-4 rounded-lg border p-4">
+        <form key={JSON.stringify([tournament.starts_at, endsAt, tournament.capacity, tournament.name, tournament.rules])} action={updateTournamentDetails} className="flex flex-col gap-4 rounded-lg border p-4">
           <input type="hidden" name="tournamentId" value={id} />
           <h2 className="font-medium">{s.edit.title}</h2>
           <div className="flex flex-col gap-2">
@@ -154,6 +170,7 @@ export async function SettingsSection({ id, query: rawQuery, own }: SectionProps
               <Input id="breakMinutes" name="breakMinutes" type="number" inputMode="numeric" min={0} max={240} step={1} required readOnly={started} className={started ? lockedClass : ""} defaultValue={breakMinutes} />
             </div>
           </div>
+          <RoundsFields initialCount={roundsCount} initialRounds={roundValues} firstRoundPoolCount={firstRoundPoolCount} readOnly={started} labels={c.rounds} />
           <div className="flex items-start gap-3">
             <input id="showOverallRanking" name="showOverallRanking" type="checkbox" defaultChecked={showOverallRanking} className="mt-1 size-4 accent-court" />
             <div className="flex flex-col gap-1">
@@ -221,6 +238,15 @@ export async function SettingsSection({ id, query: rawQuery, own }: SectionProps
           ) : null}
         </div>
       </form>
+      {isAdmin === true ? (
+        <DeleteTournament
+          tournamentId={id}
+          name={tournament.name}
+          summary={s.delete.summary.replace("{teams}", String(teamCount ?? 0)).replace("{matches}", String(matchCount ?? 0))}
+          error={query.error === "deleteName" ? s.delete.errorName : query.error === "deleteForbidden" ? s.delete.errorForbidden : query.error === "deleteFailed" ? s.delete.errorFailed : null}
+          labels={s.delete}
+        />
+      ) : null}
     </>
   );
 }

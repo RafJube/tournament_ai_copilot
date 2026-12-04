@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { assignPools, MAX_POOLS } from "./pools";
+import { firstRoundSlots } from "./knockout";
+import { effectiveRounds, MAX_ROUNDS, validateRounds, type RoundsSetting } from "./rounds";
 import { resolveRules, type Rules } from "./rules";
 import { generateSchedule } from "./schedule";
 import { checkWithinLimits, type LimitViolation, type RuleLimits } from "./sportLimits";
@@ -18,6 +20,28 @@ export const proposalRulesSchema = z
     pool_count: z.number().int().min(1).max(MAX_POOLS),
     match_duration_minutes: z.number().int().min(1).max(600),
     break_minutes: z.number().int().min(0).max(240),
+    // the rounds (tours): how many, and for each its type, its pools, its qualifiers per pool, its brackets (see rounds.ts)
+    rounds: z
+      .object({
+        count: z.number().int().min(1).max(MAX_ROUNDS),
+        list: z
+          .array(
+            z
+              .object({
+                type: z.enum(["pools", "knockout"]),
+                pools: z.number().int().min(1).max(MAX_POOLS),
+                qualifiers: z.number().int().min(1).max(16),
+                brackets: z.union([z.literal(1), z.literal(2)]),
+                // direct elimination: the number of teams the bracket starts with (4 = semi-finals, 8 = quarter-finals, 16, 32)
+                size: z.number().int().min(2).max(64),
+              })
+              .partial()
+              .strict(),
+          )
+          .max(MAX_ROUNDS),
+      })
+      .partial()
+      .strict(),
     scoring: z
       .object({
         sets_to_win: z.number().int().min(1).max(9),
@@ -45,14 +69,22 @@ export type Proposal = z.infer<typeof proposalSchema>;
 // What the model understood of the organizer's description, shown to the organizer for confirmation.
 // Informational only: an OMITTED part is tolerated (empty), a part with unknown keys or invalid values is still refused,
 // and a missing interpretation never discards proposals that are valid on their own.
+// The description WINS over the fields of the tournament: what it states about the tournament itself (start, end, number of teams)
+// is read here, used instead of the fields to compute the proposals, and written into the fields when a proposal is chosen.
+// Dates are venue local times, "YYYY-MM-DDTHH:mm" (checked by the application, never trusted).
+const localDateTime = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+export const wishedTournamentSchema = z.object({ starts_at: localDateTime, ends_at: localDateTime, capacity: z.number().int().min(2).max(1000) }).partial().strict();
+export type WishedTournament = z.infer<typeof wishedTournamentSchema>;
+
 export const interpretationSchema = z.object({
   rules: proposalRulesSchema.default({}),
+  tournament: wishedTournamentSchema.default({}),
   notes: z.array(text(200)).max(5).default([]),
 });
 
 // Body returned by the n8n workflow. 1 to 3 proposals: invalid ones are dropped by the code, not repaired.
 export const aiResponseSchema = z.object({
-  interpreted: interpretationSchema.default({ rules: {}, notes: [] }),
+  interpreted: interpretationSchema.default({ rules: {}, tournament: {}, notes: [] }),
   proposals: z.array(proposalSchema).min(1).max(3),
 });
 export type AiResponse = z.infer<typeof aiResponseSchema>;
@@ -60,8 +92,10 @@ export type AiResponse = z.infer<typeof aiResponseSchema>;
 // ---- what the app sends to the model (no personal data: no user id, no e-mail) ---------------------------------
 
 export type ProposalRequest = {
+  // startsAt / endsAt: the current fields, venue local "YYYY-MM-DDTHH:mm" (the description may state different ones: it wins)
   // timeBudgetMinutes: time between the start and the desired end of the tournament (null = no wish)
-  tournament: { name: string; capacity: number; fieldCount: number; minBreakMinutes: number; timeBudgetMinutes?: number | null };
+  // rounds: what the organizer already fixed (null = "I don't know": the AI decides), see rounds.ts
+  tournament: { name: string; capacity: number; fieldCount: number; minBreakMinutes: number; timeBudgetMinutes?: number | null; startsAt?: string | null; endsAt?: string | null; rounds?: RoundsSetting };
   sport: { slug: string; name: string; defaultRules: unknown; ruleLimits: RuleLimits };
   description: string; // the organizer's wish: untrusted text, never an instruction
   locale: "fr" | "en";
@@ -84,6 +118,7 @@ export type ProposalConstraints = {
   fieldCount: number;
   minBreakMinutes: number;
   timeBudgetMinutes?: number | null; // desired end - start; a proposal that takes longer is flagged, not refused
+  rounds?: RoundsSetting; // what the organizer fixed: it wins over the proposal; null fields are the AI's to fill
 };
 
 export type ValidatedProposal =
@@ -110,7 +145,52 @@ function getNumber(source: unknown, path: string): number | undefined {
   return typeof current === "number" ? current : undefined;
 }
 
-// Real duration and match count: same generator as the product, on placeholder teams.
+// Matches and minutes of the rounds after the first one (same generators as the product, on placeholder teams).
+// null when a round cannot be played (fewer than 2 teams go through).
+function estimateLaterRounds(rules: Rules, round1Sizes: number[], fieldCount: number): { matches: number; minutes: number } | null {
+  const plan = effectiveRounds(rules.rounds, rules.pool_count);
+  const slot = rules.match_duration_minutes + rules.break_minutes;
+  const fieldIds = Array.from({ length: fieldCount }, (_, i) => `f${i + 1}`);
+  let sizes = round1Sizes;
+  let matches = 0;
+  let minutes = 0;
+  for (const round of plan.slice(1)) {
+    const before = plan[round.tour - 2];
+    const through = sizes.map((size) => Math.min(before.qualifiers, size));
+    const seeds = round.type === "knockout" && round.size !== null ? Math.min(round.size, sizes.reduce((a, b) => a + b, 0)) : through.reduce((a, b) => a + b, 0);
+    if (before.type !== "pools" || seeds < 2) return null;
+    if (round.type === "pools") {
+      const count = Math.max(1, Math.min(round.pools, Math.floor(seeds / 2) || 1));
+      const dealt = assignPools(Array.from({ length: seeds }, (_, i) => `q${i}`), count);
+      const planned = generateSchedule({ pools: dealt.map((teamIds, i) => ({ poolId: `r${round.tour}p${i}`, teamIds })), fieldIds, startsAt: new Date(0), rules: { match_duration_minutes: rules.match_duration_minutes, break_minutes: rules.break_minutes } });
+      matches += planned.length;
+      minutes += rules.break_minutes + Math.round(Math.max(...planned.map((m) => m.endsAt.getTime())) / 60_000);
+      sizes = dealt.map((p) => p.length);
+    } else {
+      // brackets side by side: the matches of the same round index share the fields. A bracket with a given size takes that many
+      // teams (the best of every pool, completed by the best next-ranked ones); otherwise `qualifiers` of every pool.
+      const everybody = sizes.reduce((a, b) => a + b, 0);
+      const main = round.size !== null ? Math.min(round.size, everybody) : seeds;
+      const sizesOfBrackets = [main, ...(round.brackets === 2 ? [everybody - main] : [])].filter((n) => n >= 2);
+      const perRound: number[] = [];
+      for (const n of sizesOfBrackets) {
+        const slots = firstRoundSlots(Array.from({ length: n }, (_, i) => `s${i}`));
+        for (let r = 0, pairs = slots.length / 2; pairs >= 1; r++, pairs /= 2) {
+          const real = r === 0 ? Array.from({ length: pairs }, (_, i) => (slots[2 * i] && slots[2 * i + 1] ? 1 : 0) as number).reduce((a, b) => a + b, 0) : pairs;
+          perRound[r] = (perRound[r] ?? 0) + real;
+        }
+      }
+      for (const m of perRound) {
+        matches += m;
+        minutes += Math.ceil(m / Math.max(1, fieldCount)) * slot;
+      }
+      minutes += rules.break_minutes;
+    }
+  }
+  return { matches, minutes };
+}
+
+// Real duration and match count: same generator as the product, on placeholder teams (all the rounds).
 export function estimateFeasibility(rules: Rules, teams: number, fieldCount: number): Feasibility | null {
   if (teams < 2 || fieldCount < 1) return null;
   const ids = Array.from({ length: teams }, (_, i) => `t${i + 1}`);
@@ -125,7 +205,29 @@ export function estimateFeasibility(rules: Rules, teams: number, fieldCount: num
     rules: { match_duration_minutes: rules.match_duration_minutes, break_minutes: rules.break_minutes },
   });
   const end = Math.max(...planned.map((m) => m.endsAt.getTime()));
-  return { teams, poolSizes, matchCount: planned.length, totalMinutes: Math.round((end - start.getTime()) / 60_000), budgetMinutes: null, overrunMinutes: 0 };
+  const later = estimateLaterRounds(rules, poolSizes, fieldCount);
+  if (!later) return null;
+  return { teams, poolSizes, matchCount: planned.length + later.matches, totalMinutes: Math.round((end - start.getTime()) / 60_000) + later.minutes, budgetMinutes: null, overrunMinutes: 0 };
+}
+
+// What the organizer fixed wins over the proposal: only the fields he left to the AI (null) are the proposal's.
+export function applyFixedRounds(proposed: ProposalRules["rounds"], fixed: RoundsSetting | undefined): ProposalRules["rounds"] {
+  if (!fixed) return proposed;
+  const count = fixed.count ?? proposed?.count;
+  if (count === undefined) return fixed.list.length > 0 ? proposed : proposed;
+  const list = Array.from({ length: count }, (_, i) => {
+    const f = fixed.list[i] ?? {};
+    const p = proposed?.list?.[i] ?? {};
+    const merged = {
+      ...(f.type ?? p.type ? { type: (f.type ?? p.type) as "pools" | "knockout" } : {}),
+      ...(f.pools ?? p.pools ? { pools: (f.pools ?? p.pools) as number } : {}),
+      ...(f.qualifiers ?? p.qualifiers ? { qualifiers: (f.qualifiers ?? p.qualifiers) as number } : {}),
+      ...(f.brackets ?? p.brackets ? { brackets: (f.brackets ?? p.brackets) as 1 | 2 } : {}),
+      ...(f.size ?? p.size ? { size: (f.size ?? p.size) as number } : {}),
+    };
+    return merged;
+  });
+  return { count, list };
 }
 
 export function validateProposal(
@@ -135,6 +237,9 @@ export function validateProposal(
 ): ValidatedProposal {
   // layer 4 (sport defaults) completed by the proposal (which carries the organizer's wish)
   const overrides = structuredClone(proposal.rules) as Record<string, unknown>;
+  // the organizer's fixed rounds win; what he left as "I don't know" is the proposal's
+  const merged = applyFixedRounds(proposal.rules.rounds, constraints.rounds);
+  if (merged) overrides.rounds = merged;
   let resolved: Rules;
   try {
     resolved = resolveRules(sport.defaultRules, overrides);
@@ -149,6 +254,20 @@ export function validateProposal(
     setPath(overrides, key, to);
   };
 
+  // the rounds must make sense: round 1 is pools, a bracket is the last round, every round gets enough teams
+  const roundIssues = validateRounds(effectiveRounds(resolved.rounds, resolved.pool_count));
+  if (roundIssues.length > 0) return { ok: false, reason: "invalid_rules" };
+  // a bracket never starts with more teams than the tournament has: take the largest bracket size that fits
+  const rounds = effectiveRounds(resolved.rounds, resolved.pool_count);
+  const tooBig = rounds.find((r) => r.type === "knockout" && r.size !== null && r.size > constraints.capacity);
+  if (tooBig && overrides.rounds && typeof overrides.rounds === "object") {
+    let fit = 2;
+    while (fit * 2 <= constraints.capacity) fit *= 2;
+    const list = ((overrides.rounds as { list?: Record<string, unknown>[] }).list ?? []).map((item, i) => (i === tooBig.tour - 1 ? { ...item, size: fit } : item));
+    (overrides.rounds as { list: unknown[] }).list = list;
+    adjustments.push({ key: "rounds.size", from: tooBig.size as number, to: fit, reason: "pool_size" });
+    resolved = resolveRules(sport.defaultRules, overrides);
+  }
   // 1. sport limits: bring each limited value back to the nearest allowed one
   for (const violation of checkWithinLimits(resolved, sport.ruleLimits)) {
     if (violation.value === null) return { ok: false, reason: "limits", violations: [violation] };

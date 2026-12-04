@@ -32,6 +32,7 @@ export type SortableScheduleLabels = {
   stale: string;
   conflict: string;
   noRoom: string;
+  dependency: string;
   noField: string;
   missingMigration: string;
   generic: string;

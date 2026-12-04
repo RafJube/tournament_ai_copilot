@@ -16,6 +16,9 @@ export type Match = {
   plannedEndsAt?: Date | null;
   // a match lost by forfeit is never played: it takes no slot (field or teams), like a cancelled one
   forfeited?: boolean;
+  // the matches whose result this one needs (a match of a later round: the matches of the pools or brackets its teams come
+  // from): it cannot start before they end
+  after?: readonly string[];
 };
 
 export const isInactiveMatch = (m: Pick<Match, "status" | "forfeited">): boolean => m.status === "cancelled" || m.forfeited === true;
@@ -33,3 +36,6 @@ export function matchDelayMinutes(m: Pick<Match, "status" | "startsAt" | "endsAt
 
 // A match in progress or finished is frozen: its teams, pool, field and times can no longer change.
 export const isStartedMatch = (status: string): boolean => status === "in_progress" || status === "done";
+
+// A team not known yet is stood in for by its source ("ref:rank:1:0:2", see organizer/load.ts): such a match cannot start.
+export const isUnknownTeam = (teamId: string): boolean => teamId.startsWith("ref:");
