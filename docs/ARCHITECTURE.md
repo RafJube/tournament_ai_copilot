@@ -45,7 +45,7 @@ Dépendances justifiées : `@supabase/ssr` (auth serveur), `zod` (validation des
 - `supabase/migrations/0002_rls.sql` : fonctions de rôle, trigger `teams_guard` (droits de modification, tournoi ouvert, capacité), grants minimaux, politiques RLS.
 - `supabase/migrations/0003_views.sql` : vue `public_teams` (sans e-mail ni manager) et Realtime sur `matches`.
 - `supabase/migrations/0004_realtime_matches.sql` : `replica identity full` sur `matches` (les suppressions atteignent aussi le filtre Realtime).
-- `supabase/seed_accounts.sql` : **dev uniquement**, à jouer une fois (3 comptes de démo).
+- `supabase/seed_accounts.sql` : **dev uniquement**, à jouer une fois (3 comptes de démo). **Le mot de passe n'est plus dans le fichier** (dépôt public) : avant de le jouer, exécuter dans la même session `select set_config('seed.demo_password', '<votre mot de passe, 12 caractères minimum>', false);`. Ne jamais le jouer sur la base de production.
 - `supabase/seed_tournament.sql` : **dev uniquement**, re-jouable (remplace le tournoi de démo : 16 équipes en 4 poules de 4, 4 terrains, 24 matchs, capacité 20). Ne touche pas aux comptes.
 - Tests : `supabase/tests/run.sh` (PostgreSQL jetable local, sans Supabase). Ils ne remplacent pas un test sur un vrai projet Supabase.
 - Reporté : tables `incidents`, `proposals`, `notifications_log` (itération 2).
@@ -393,3 +393,8 @@ Quand un tournoi n'a pas toutes ses équipes, « Appliquer ce format » propose 
 - L'onglet **Admin** du tableau de bord a des sous-onglets (`/dashboard?tab=admin&sub=…`) : **Tournois**, **Sports**, **Config** (`SportsSection`, `ConfigSection`). Les anciennes adresses `/admin/sports` et `/admin/config` redirigent vers eux.
 - `platform_settings` (une seule ligne, lecture publique, écriture réservée à l'administrateur par RLS) : `brand_color` (défaut #0D1C2D, appliquée via une balise `<style>` du layout aux variables `--navy`/`--primary`, thème clair), `ai_proposal_count` (1 à 5, défaut 3, envoyé à n8n dans `proposalCount`, le prompt du nœud Prepare demande ce nombre), `ai_daily_limit` (demandes à l'IA par compte et par 24 h, 1 à 100, défaut 5, lu par `format_requests_guard()` ; migration 0030 qui lève aussi la limite du choix à 5 propositions), `logo_data`/`logo_version` (logo en data URL ≤ 200 Ko, type vérifié sur les octets, servi par `/logo?v=…`, sinon `public/logo.svg`). Lecture en cache (`loadPlatformSettings`, tag `platform-settings`, invalidé à l'enregistrement).
 - Mot de passe oublié : `/forgot-password` (même réponse que le compte existe ou non) → lien e-mail → `/auth/callback?next=/reset-password` → `/reset-password`. **À autoriser côté Supabase** : l'URL `<site>/auth/callback` dans Authentication › URL Configuration › Redirect URLs.
+
+
+## Qui peut modifier la configuration d'un tournoi
+- **Organisateur** : en **brouillon** et en **inscriptions ouvertes** (`canEditTournament`, `src/lib/tournaments/schemas.ts`) ; figée une fois le tournoi **en cours** ou **terminé** (seuls le nom et l'affichage du classement général restent modifiables). **Administrateur** : à tout statut.
+- Une fois les inscriptions ouvertes, le **sport** reste verrouillé pour l'organisateur (champ désactivé + trigger `tournaments_guard_update`, migration 0006) et un avertissement rappelle que des équipes peuvent être inscrites ; la capacité ne descend jamais sous les équipes acceptées. Le format IA (propositions, application) suit la même règle.

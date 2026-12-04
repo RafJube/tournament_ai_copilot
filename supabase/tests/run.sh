@@ -15,7 +15,8 @@ PSQL=("$PG_BIN/psql" -h "$DIR" -p "$PORT" -U postgres -v ON_ERROR_STOP=1 -q)
 PSQL+=(-d app)
 "${PSQL[@]}" -f tests/stub_supabase.sql
 for f in migrations/*.sql; do echo "migration: $f"; "${PSQL[@]}" -f "$f"; done
-"${PSQL[@]}" -f seed_accounts.sql
+# the demo accounts' password is never in the repository: a random one for this throwaway database
+PGOPTIONS="-c seed.demo_password=$(openssl rand -hex 16)" "${PSQL[@]}" -f seed_accounts.sql
 "${PSQL[@]}" -f seed_disciplines.sql
 "${PSQL[@]}" -f seed_tournament.sql
 # the tournament seed must be re-runnable (it replaces the demo tournament)

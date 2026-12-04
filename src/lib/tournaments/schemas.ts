@@ -58,8 +58,10 @@ export type UpdateTournamentInput = z.infer<typeof updateTournamentSchema>;
 // (not even for the platform admin). Only the chosen proposal is shown.
 export const isFormatLocked = (status: string) => status === "running" || status === "done";
 
+// An organizer edits the configuration while the tournament is a draft or open for registrations (not once it has started);
+// the platform admin edits at any status. Once registrations are open the SPORT stays locked for an organizer (database trigger, migration 0006).
 export function canEditTournament(status: string, isAdmin: boolean): boolean {
-  return isAdmin || status === "draft";
+  return isAdmin || status === "draft" || status === "open";
 }
 
 // Publication screen: status + visibility. (Slug, sport and owner are immutable, see migration 0005.)

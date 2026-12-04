@@ -45,6 +45,8 @@ export async function SettingsSection({ id, query: rawQuery, own }: SectionProps
   const isDraft = tournament.status === "draft";
   const { data: isAdmin } = await supabase.rpc("is_platform_admin");
   const canEdit = canEditTournament(tournament.status, isAdmin === true);
+  // once registrations are open an organizer can no longer change the sport (teams and schedule depend on it; the database refuses it too)
+  const sportLocked = tournament.status === "open" && isAdmin !== true;
   const sport = (disciplines ?? []).find((d) => d.id === tournament.discipline_id)?.name;
   const breakMinutes =
     typeof tournament.rules === "object" && tournament.rules !== null && !Array.isArray(tournament.rules)
@@ -134,13 +136,14 @@ export async function SettingsSection({ id, query: rawQuery, own }: SectionProps
           <h2 className="font-medium">{s.edit.title}</h2>
           <div className="flex flex-col gap-2">
             <Label htmlFor="disciplineId">{c.discipline}</Label>
-            <select id="disciplineId" name="disciplineId" required disabled={started} defaultValue={tournament.discipline_id} className={`${controlClass} ${started ? lockedClass : ""}`}>
+            <select id="disciplineId" name="disciplineId" required disabled={started || sportLocked} defaultValue={tournament.discipline_id} className={`${controlClass} ${started || sportLocked ? lockedClass : ""}`}>
               {(disciplines ?? []).map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name}
                 </option>
               ))}
             </select>
+            {sportLocked ? <><input type="hidden" name="disciplineId" value={tournament.discipline_id} /><p className="text-xs text-muted-foreground">{s.edit.sportLocked}</p></> : null}
           </div>
           <div className="flex flex-col gap-2">
             <Label htmlFor="name">{c.name}</Label>
@@ -198,6 +201,7 @@ export async function SettingsSection({ id, query: rawQuery, own }: SectionProps
             </Link>
           </p>
           {started ? <p className="text-xs text-muted-foreground">{s.edit.startedNote}</p> : <p className="text-xs text-muted-foreground">{s.edit.scheduleWarning}</p>}
+          {tournament.status === "open" && !started ? <p role="note" className="rounded-lg border border-amber-500/60 p-3 text-sm">{s.edit.openWarning}</p> : null}
           <div>
             <Button type="submit">{started ? s.edit.saveStarted : s.edit.save}</Button>
           </div>

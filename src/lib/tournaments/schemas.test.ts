@@ -174,9 +174,9 @@ describe("updateErrorKey", () => {
 });
 
 describe("canEditTournament", () => {
-  it("lets an organizer edit a draft only", () => {
-    expect(canEditTournament("draft", false)).toBe(true);
-    for (const status of ["open", "running", "done"]) expect(canEditTournament(status, false)).toBe(false);
+  it("lets an organizer edit a draft or an open tournament, not one that has started", () => {
+    for (const status of ["draft", "open"]) expect(canEditTournament(status, false)).toBe(true);
+    for (const status of ["running", "done"]) expect(canEditTournament(status, false)).toBe(false);
   });
   it("lets the platform admin edit at any status", () => {
     for (const status of ["draft", "open", "running", "done"]) expect(canEditTournament(status, true)).toBe(true);

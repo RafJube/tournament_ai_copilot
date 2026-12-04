@@ -1,10 +1,13 @@
 -- seed_accounts.sql — LOCAL / DEV ONLY. Never run against production.
 -- Creates the 3 demo accounts (admin, organizer, team manager). Run once; then run seed_tournament.sql.
--- The password below is a dev-only value for the 3 demo accounts; do not reuse it anywhere.
+-- The password of the 3 demo accounts is NOT in this file (the repository is public). Before running it, in the SAME session
+-- (same SQL editor run, or the same psql connection), set it with a value of your own, at least 12 characters, never reused elsewhere:
+--     select set_config('seed.demo_password', '<your password>', false);
+-- The script stops with a clear message if it is missing or too short. Never commit the value.
 
 do $$
 declare
-  v_pw constant text := 'gAeiTi8y3c1GOdqEkuNR';
+  v_pw constant text := current_setting('seed.demo_password', true);
   v_users constant text[][] := array[
     ['00000000-0000-0000-0000-00000000a001', 'admin@demo.test',     'Admin Demo'],
     ['00000000-0000-0000-0000-00000000a002', 'organizer@demo.test', 'Organisateur Demo'],
@@ -12,6 +15,9 @@ declare
   ];
   i int;
 begin
+  if v_pw is null or length(v_pw) < 12 then
+    raise exception 'Mot de passe manquant ou trop court : exécutez d''abord  select set_config(''seed.demo_password'', ''<mot de passe de 12 caractères minimum>'', false);  dans la même session.';
+  end if;
   for i in 1 .. array_length(v_users, 1) loop
     insert into auth.users (
       instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
