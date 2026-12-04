@@ -3,7 +3,7 @@ import { generateSchedule } from "./schedule";
 import { compareFormatWithPlanning, effectivePoolCount, inferScheduleTiming } from "./formatSync";
 
 const at = (h: number, m = 0) => new Date(Date.UTC(2027, 5, 12, h, m));
-const match = (start: Date, minutes: number, status: "scheduled" | "cancelled" = "scheduled") => ({
+const match = (start: Date, minutes: number, status: "scheduled" | "cancelled" | "in_progress" | "done" = "scheduled") => ({
   startsAt: start,
   endsAt: new Date(start.getTime() + minutes * 60_000),
   status,
@@ -55,6 +55,13 @@ describe("compareFormatWithPlanning", () => {
 
   it("reports nothing when pools and schedule follow the format", () => {
     expect(compareFormatWithPlanning({ rules, acceptedTeams: 16, poolCount: 4, matches: planned })).toEqual([]);
+  });
+  it("does not compare match and break lengths once matches are under way (the schedule has been re-laid out)", () => {
+    // start times shifted by delays: the smallest gap would read back as a wrong break
+    const replanned = [match(at(9), 45, "done"), match(at(9, 5), 45, "in_progress"), match(at(10, 10), 30)];
+    expect(compareFormatWithPlanning({ rules, acceptedTeams: 16, poolCount: 4, matches: replanned })).toEqual([]);
+    // pools are still compared
+    expect(compareFormatWithPlanning({ rules, acceptedTeams: 16, poolCount: 3, matches: replanned })).toEqual([{ kind: "pools_differ", expected: 4, actual: 3 }]);
   });
   it("reports missing pools and a missing schedule", () => {
     expect(compareFormatWithPlanning({ rules, acceptedTeams: 16, poolCount: 0, matches: [] })).toEqual([

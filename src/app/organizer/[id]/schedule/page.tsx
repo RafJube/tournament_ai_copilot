@@ -11,8 +11,7 @@ import { requireTournamentRole } from "@/lib/auth/guards";
 import { formatShortDate, formatTime } from "@/lib/format";
 import { getI18n } from "@/lib/i18n/server";
 import { loadPlanning, toDomainMatch } from "@/lib/organizer/load";
-import { FormatSummary } from "@/components/organizer/format-summary";
-import { FormatSyncNotice } from "@/components/organizer/format-sync";
+import { ChosenFormat } from "@/components/organizer/chosen-format";
 import { SortableSchedule } from "@/components/organizer/sortable-schedule";
 import { ScoreForm } from "@/components/organizer/score-form";
 import { saveResultAction } from "../scores/actions";
@@ -25,6 +24,9 @@ export default function SchedulePage({ params, searchParams }: PageProps<"/organ
         <OrganizerNav params={params} current="schedule" />
       </Suspense>
       <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-6">
+      <Suspense fallback={null}>
+        <ChosenFormat params={params} />
+      </Suspense>
       <Suspense fallback={null}>
         <Content params={params} searchParams={searchParams} />
       </Suspense>
@@ -102,8 +104,6 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
   return (
     <>
       <h2 className="font-display text-2xl font-bold">{t.planning.schedule.title}</h2>
-      <FormatSummary tournamentId={id} planning={planning} />
-      <FormatSyncNotice tournamentId={id} planning={planning} />
 
       {errorKey && !scoreErrorKey ? <FlashToast kind="error" text={t.planning.errors[errorKey]} /> : null}
       {scoreErrorKey ? <FlashToast kind="error" text={t.planning.scores.errors[scoreErrorKey]} /> : null}

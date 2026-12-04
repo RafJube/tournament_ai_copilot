@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { z } from "zod";
+import { ChosenFormat } from "@/components/organizer/chosen-format";
 import { OrganizerNav } from "@/components/organizer/organizer-nav";
 import { Button } from "@/components/ui/button";
 import { requireTournamentRole } from "@/lib/auth/guards";
@@ -17,6 +18,9 @@ export default function OrganizerTeamsPage({ params, searchParams }: PageProps<"
         <OrganizerNav params={params} current="teams" />
       </Suspense>
       <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-6">
+      <Suspense fallback={null}>
+        <ChosenFormat params={params} />
+      </Suspense>
       <Suspense fallback={null}>
         <Content params={params} searchParams={searchParams} />
       </Suspense>

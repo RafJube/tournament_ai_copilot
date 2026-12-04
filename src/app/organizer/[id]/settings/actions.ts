@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireTournamentRole } from "@/lib/auth/guards";
 import { createClient } from "@/lib/supabase/server";
-import { canEditTournament, settingsSchema, updateErrorKey, updateTournamentSchema } from "@/lib/tournaments/schemas";
+import { canEditTournament, isFormatLocked, settingsSchema, updateErrorKey, updateTournamentSchema } from "@/lib/tournaments/schemas";
 
 export async function updateTournamentSettings(formData: FormData) {
   const parsed = settingsSchema.safeParse({
@@ -38,6 +38,27 @@ export async function updateTournamentDetails(formData: FormData) {
   const tournamentId = idCheck.data;
   const base = `/organizer/${tournamentId}/settings`;
   await requireTournamentRole(tournamentId, "organizer");
+
+  // once the tournament has started (running or finished) only the name and the display of the overall ranking can still
+  // change (status and visibility have their own form); re-checked here, not just on the screen
+  const supabaseFirst = await createClient();
+  const { data: now } = await supabaseFirst.from("tournaments").select("status").eq("id", tournamentId).maybeSingle();
+  if (!now) redirect("/dashboard");
+  if (isFormatLocked(now.status)) {
+    const name = z.string().trim().min(1).max(120).safeParse(formData.get("name"));
+    if (!name.success) redirect(`${base}?editError=invalid`);
+    const showOverall = formData.get("showOverallRanking") === "on";
+    let renamed = await supabaseFirst.from("tournaments").update({ name: name.data, show_overall_ranking: showOverall }).eq("id", tournamentId).select("id");
+    // transitional: before migration 0015 the column does not exist; fine unless the ranking was asked for
+    if ((renamed.error?.code === "42703" || renamed.error?.code === "PGRST204") && !showOverall) {
+      renamed = await supabaseFirst.from("tournaments").update({ name: name.data }).eq("id", tournamentId).select("id");
+    }
+    if (renamed.error?.code === "42703" || renamed.error?.code === "PGRST204") redirect(`${base}?editError=needMigration`);
+    if (renamed.error || !renamed.data || renamed.data.length !== 1) redirect(`${base}?editError=generic`);
+    revalidatePath(`/organizer/${tournamentId}`, "layout");
+    revalidatePath("/");
+    redirect(`${base}?saved=1`);
+  }
 
   const parsed = updateTournamentSchema.safeParse({
     tournamentId,

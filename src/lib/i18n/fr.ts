@@ -175,7 +175,7 @@ export const fr = {
       generate: "Générer 3 propositions",
       generateHelp: "Chaque génération compte pour votre limite quotidienne.",
       readOnly: "Les propositions se génèrent et s'appliquent tant que le tournoi est en brouillon.",
-      illustration: { kickerDefault: "Format en vigueur", titleDefault: "Format par défaut du sport", steps: { chosen: "Choisi", chosenHelp: "les règles du tournoi sont à jour", applied: "Appliqué", appliedHelp: "les poules et le planning suivent ce format", notApplied: "Pas encore appliqué", notAppliedHelp: "les poules et le planning ne suivent pas encore ce format", changed: "Modifié depuis le choix", changedHelp: "les réglages du tournoi ne sont plus ceux de la proposition" }, differencesTitle: "Ce qui diffère", changedLine: "{label} : {current} (proposition : {chosen})", title: "Format choisi", teams: "{n} équipes", teamsOne: "{n} équipe", match: "Match {n} min", pause: "Pause {n} min", noPause: "Matchs enchaînés, sans pause", matches: "Matchs", total: "Durée estimée", fields: "Terrains", fits: "Tient dans l'horaire souhaité ({budget})", over: "Dépasse l'horaire souhaité de {over} ({budget} disponibles)" },
+      illustration: { kickerDefault: "Format utilisé", titleDefault: "Format du tournoi", steps: { chosen: "Choisi", chosenHelp: "les règles du tournoi sont à jour", applied: "Appliqué", appliedHelp: "les poules et le planning suivent ce format", notApplied: "Pas encore appliqué", notAppliedHelp: "les poules et le planning ne suivent pas encore ce format", changed: "Modifié depuis le choix", changedHelp: "les réglages du tournoi ne sont plus ceux de la proposition" }, differencesTitle: "Ce qui diffère", changedLine: "{label} : {current} (proposition : {chosen})", title: "Format choisi", teams: "{n} équipes", teamsOne: "{n} équipe", match: "Match {n} min", pause: "Pause {n} min", noPause: "Matchs enchaînés, sans pause", matches: "Matchs", total: "Durée estimée", fields: "Terrains", fits: "Tient dans l'horaire souhaité ({budget})", over: "Dépasse l'horaire souhaité de {over} ({budget} disponibles)" },
       retainedTitle: "Format retenu",
       fitsBudget: "Tient dans l'horaire souhaité ({budget} disponibles).",
       overBudget: "Dépasse l'horaire souhaité de {over} ({budget} disponibles).",
@@ -245,6 +245,8 @@ export const fr = {
         scheduleWarning: "Un planning déjà généré n'est pas recalculé : régénérez-le après un changement de date, de sport ou de temps entre matchs.",
         fields: "Terrains",
         manageFields: "Gérer les terrains",
+        saveStarted: "Enregistrer",
+        startedNote: "Le tournoi a commencé : seuls le nom et l'affichage du classement général peuvent encore être modifiés, ainsi que le statut et la visibilité ci-dessous.",
         save: "Enregistrer les paramètres",
         errors: {
           invalid: "Vérifiez les champs du formulaire.",
@@ -297,6 +299,7 @@ export const fr = {
     },
   },
   planning: {
+    subtabs: { fields: "Terrains", pools: "Poules", settings: "Configuration", format: "Format IA" },
     nav: { teams: "Les équipes", setup: "Terrains et poules", schedule: "Les matchs", tournament: "Tournoi et format" },
     poolPrefix: "Poule",
     fields: {

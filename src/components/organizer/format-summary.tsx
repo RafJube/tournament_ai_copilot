@@ -85,7 +85,7 @@ export async function FormatSummary({ tournamentId, planning, showEditLink = tru
   // 2. the pools and the schedule against the rules in force
   const issues = compareFormatWithPlanning({ rules, acceptedTeams: accepted.length, poolCount: planning.pools.length, matches: planning.matches.map(toDomainMatch) });
   const applied = proposal ? issues.length === 0 && planning.matches.length > 0 : null;
-  const differences = proposal ? [...settingDiffs, ...issues.map((issue) => describeSyncIssue(issue, t.planning.sync))] : [];
+  const differences = [...settingDiffs, ...issues.map((issue) => describeSyncIssue(issue, t.planning.sync))];
 
   return (
     <FormatIllustration

@@ -9,9 +9,11 @@ import { formatDate, formatTime } from "@/lib/format";
 import { getI18n } from "@/lib/i18n/server";
 import { createClient } from "@/lib/supabase/server";
 import { toVenueDateTimeInput } from "@/lib/time";
-import { canEditTournament, TOURNAMENT_STATUSES } from "@/lib/tournaments/schemas";
+import { canEditTournament, isFormatLocked, TOURNAMENT_STATUSES } from "@/lib/tournaments/schemas";
 import { updateTournamentDetails, updateTournamentSettings } from "@/app/organizer/[id]/settings/actions";
 
+// read-only fields keep the look of the form, only a little muted
+const lockedClass = "cursor-not-allowed bg-muted/40 text-muted-foreground";
 const controlClass =
   "h-9 w-full rounded-lg border border-input bg-transparent px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
 
@@ -44,10 +46,56 @@ export async function SettingsSection({ id, query: rawQuery, own }: SectionProps
       : 0;
   const editErrorKey = (Object.keys(s.edit.errors) as (keyof typeof s.edit.errors)[]).find((k) => k === query.editError);
 
+  const readOnlyDetails = (
+    <dl className="grid gap-1 text-sm">
+      {sport ? (
+        <div className="flex gap-2">
+          <dt className="text-muted-foreground">{c.discipline}</dt>
+          <dd>{sport}</dd>
+        </div>
+      ) : null}
+      <div className="flex gap-2">
+        <dt className="text-muted-foreground">{c.startsAt}</dt>
+        <dd>
+          {formatDate(tournament.starts_at, locale)} {formatTime(tournament.starts_at, locale)}
+        </dd>
+      </div>
+      {endsAt ? (
+        <div className="flex gap-2">
+          <dt className="text-muted-foreground">{c.endsAt}</dt>
+          <dd>
+            {formatDate(endsAt, locale)} {formatTime(endsAt, locale)}
+          </dd>
+        </div>
+      ) : null}
+      {tournament.venue ? (
+        <div className="flex gap-2">
+          <dt className="text-muted-foreground">{c.venue}</dt>
+          <dd>{tournament.venue}</dd>
+        </div>
+      ) : null}
+      {tournament.capacity ? (
+        <div className="flex gap-2">
+          <dt className="text-muted-foreground">{c.capacity}</dt>
+          <dd>{tournament.capacity}</dd>
+        </div>
+      ) : null}
+      <div className="flex gap-2">
+        <dt className="text-muted-foreground">{c.breakMinutes}</dt>
+        <dd>{breakMinutes}</dd>
+      </div>
+      {tournament.format_description ? (
+        <div className="flex flex-col gap-1">
+          <dt className="text-muted-foreground">{c.formatDescription}</dt>
+          <dd className="whitespace-pre-wrap">{tournament.format_description}</dd>
+        </div>
+      ) : null}
+    </dl>
+  );
+  const started = isFormatLocked(tournament.status);
+
   return (
     <>
-      <h2 id="settings-section" className="scroll-mt-24 font-display text-2xl font-bold">{s.title}</h2>
-
       {query.saved === "1" || query.created === "1" ? (
         <p role="status" className="rounded-lg border p-3 text-sm">
           {query.created === "1" ? s.created : s.saved}
@@ -64,13 +112,13 @@ export async function SettingsSection({ id, query: rawQuery, own }: SectionProps
         </p>
       ) : null}
 
-      {canEdit ? (
+      {started || canEdit ? (
         <form action={updateTournamentDetails} className="flex flex-col gap-4 rounded-lg border p-4">
           <input type="hidden" name="tournamentId" value={id} />
           <h2 className="font-medium">{s.edit.title}</h2>
           <div className="flex flex-col gap-2">
             <Label htmlFor="disciplineId">{c.discipline}</Label>
-            <select id="disciplineId" name="disciplineId" required defaultValue={tournament.discipline_id} className={controlClass}>
+            <select id="disciplineId" name="disciplineId" required disabled={started} defaultValue={tournament.discipline_id} className={`${controlClass} ${started ? lockedClass : ""}`}>
               {(disciplines ?? []).map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name}
@@ -84,26 +132,26 @@ export async function SettingsSection({ id, query: rawQuery, own }: SectionProps
           </div>
           <div className="flex flex-col gap-2">
             <Label htmlFor="startsAt">{c.startsAt}</Label>
-            <Input id="startsAt" name="startsAt" type="datetime-local" required defaultValue={toVenueDateTimeInput(tournament.starts_at)} />
+            <Input id="startsAt" name="startsAt" type="datetime-local" required readOnly={started} className={started ? lockedClass : ""} defaultValue={toVenueDateTimeInput(tournament.starts_at)} />
             <p className="text-xs text-muted-foreground">{c.startsAtHelp}</p>
           </div>
           <div className="flex flex-col gap-2">
             <Label htmlFor="endsAt">{c.endsAt}</Label>
-            <Input id="endsAt" name="endsAt" type="datetime-local" defaultValue={endsAt ? toVenueDateTimeInput(endsAt) : ""} />
+            <Input id="endsAt" name="endsAt" type="datetime-local" readOnly={started} className={started ? lockedClass : ""} defaultValue={endsAt ? toVenueDateTimeInput(endsAt) : ""} />
             <p className="text-xs text-muted-foreground">{c.endsAtHelp}</p>
           </div>
           <div className="flex flex-col gap-2">
             <Label htmlFor="venue">{c.venue}</Label>
-            <Input id="venue" name="venue" maxLength={200} autoComplete="off" defaultValue={tournament.venue ?? ""} />
+            <Input id="venue" name="venue" maxLength={200} autoComplete="off" readOnly={started} className={started ? lockedClass : ""} defaultValue={tournament.venue ?? ""} />
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div className="flex flex-col gap-2">
               <Label htmlFor="capacity">{c.capacity}</Label>
-              <Input id="capacity" name="capacity" type="number" inputMode="numeric" min={2} max={1000} step={1} required defaultValue={tournament.capacity ?? 16} />
+              <Input id="capacity" name="capacity" type="number" inputMode="numeric" min={2} max={1000} step={1} required readOnly={started} className={started ? lockedClass : ""} defaultValue={tournament.capacity ?? 16} />
             </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor="breakMinutes">{c.breakMinutes}</Label>
-              <Input id="breakMinutes" name="breakMinutes" type="number" inputMode="numeric" min={0} max={240} step={1} required defaultValue={breakMinutes} />
+              <Input id="breakMinutes" name="breakMinutes" type="number" inputMode="numeric" min={0} max={240} step={1} required readOnly={started} className={started ? lockedClass : ""} defaultValue={breakMinutes} />
             </div>
           </div>
           <div className="flex items-start gap-3">
@@ -120,8 +168,9 @@ export async function SettingsSection({ id, query: rawQuery, own }: SectionProps
               name="formatDescription"
               rows={4}
               maxLength={2000}
+              readOnly={started}
               defaultValue={tournament.format_description ?? ""}
-              className={`${controlClass} h-auto py-2`}
+              className={`${controlClass} h-auto py-2 ${started ? lockedClass : ""}`}
             />
             <p className="text-xs text-muted-foreground">{c.formatDescriptionHelp}</p>
           </div>
@@ -131,57 +180,14 @@ export async function SettingsSection({ id, query: rawQuery, own }: SectionProps
               {s.edit.manageFields}
             </Link>
           </p>
-          <p className="text-xs text-muted-foreground">{s.edit.scheduleWarning}</p>
+          {started ? <p className="text-xs text-muted-foreground">{s.edit.startedNote}</p> : <p className="text-xs text-muted-foreground">{s.edit.scheduleWarning}</p>}
           <div>
-            <Button type="submit">{s.edit.save}</Button>
+            <Button type="submit">{started ? s.edit.saveStarted : s.edit.save}</Button>
           </div>
         </form>
       ) : (
         <>
-          <dl className="grid gap-1 text-sm">
-            {sport ? (
-              <div className="flex gap-2">
-                <dt className="text-muted-foreground">{c.discipline}</dt>
-                <dd>{sport}</dd>
-              </div>
-            ) : null}
-            <div className="flex gap-2">
-              <dt className="text-muted-foreground">{c.startsAt}</dt>
-              <dd>
-                {formatDate(tournament.starts_at, locale)} {formatTime(tournament.starts_at, locale)}
-              </dd>
-            </div>
-            {endsAt ? (
-              <div className="flex gap-2">
-                <dt className="text-muted-foreground">{c.endsAt}</dt>
-                <dd>
-                  {formatDate(endsAt, locale)} {formatTime(endsAt, locale)}
-                </dd>
-              </div>
-            ) : null}
-            {tournament.venue ? (
-              <div className="flex gap-2">
-                <dt className="text-muted-foreground">{c.venue}</dt>
-                <dd>{tournament.venue}</dd>
-              </div>
-            ) : null}
-            {tournament.capacity ? (
-              <div className="flex gap-2">
-                <dt className="text-muted-foreground">{c.capacity}</dt>
-                <dd>{tournament.capacity}</dd>
-              </div>
-            ) : null}
-            <div className="flex gap-2">
-              <dt className="text-muted-foreground">{c.breakMinutes}</dt>
-              <dd>{breakMinutes}</dd>
-            </div>
-            {tournament.format_description ? (
-              <div className="flex flex-col gap-1">
-                <dt className="text-muted-foreground">{c.formatDescription}</dt>
-                <dd className="whitespace-pre-wrap">{tournament.format_description}</dd>
-              </div>
-            ) : null}
-          </dl>
+          {readOnlyDetails}
           <p className="text-xs text-muted-foreground">{s.edit.draftOnly}</p>
         </>
       )}

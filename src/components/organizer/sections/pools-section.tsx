@@ -1,5 +1,4 @@
 import type { Query, SectionProps } from "./types";
-import { ScrollHere } from "./scroll-here";
 import { notFound } from "next/navigation";
 import { MAX_POOLS, isStartedMatch } from "@/domain";
 import { Button } from "@/components/ui/button";
@@ -7,9 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { getI18n } from "@/lib/i18n/server";
 import { loadPlanning } from "@/lib/organizer/load";
-import { FormatSummary } from "@/components/organizer/format-summary";
 import { PoolsBoard } from "@/components/organizer/pools-board";
-import { FormatSyncNotice } from "@/components/organizer/format-sync";
 import { clearScheduleFromPools, generatePools, saveTeamsLayout, savePoolCount } from "@/app/organizer/[id]/pools/actions";
 
 export async function PoolsSection({ id, query: rawQuery, own }: SectionProps) {
@@ -30,10 +27,6 @@ export async function PoolsSection({ id, query: rawQuery, own }: SectionProps) {
 
   return (
     <>
-      <ScrollHere enabled={own} key={JSON.stringify(query)} id="pools-section" />
-      <h2 id="pools-section" className="scroll-mt-24 border-t pt-6 font-display text-2xl font-bold">{t.planning.pools.title}</h2>
-      <FormatSummary tournamentId={id} planning={planning} />
-      <FormatSyncNotice tournamentId={id} planning={planning} />
 
       {errorKey ? (
         <p role="alert" className="rounded-lg border border-destructive/50 p-3 text-sm text-destructive">{t.planning.errors[errorKey]}</p>

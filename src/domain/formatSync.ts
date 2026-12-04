@@ -67,6 +67,9 @@ export function compareFormatWithPlanning(input: SyncInput): SyncIssue[] {
     issues.push({ kind: "schedule_missing" });
     return issues;
   }
+  // once matches have been played or are under way the schedule has been re-laid out (delays, forfeits, regeneration):
+  // the match and break lengths can no longer be read back from the start times, so they are not compared
+  if (input.matches.some((m) => m.status === "in_progress" || m.status === "done")) return issues;
   if (timing.durationMinutes !== input.rules.match_duration_minutes) {
     issues.push({ kind: "duration_differs", expected: input.rules.match_duration_minutes, actual: timing.durationMinutes });
   }

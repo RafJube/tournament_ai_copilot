@@ -1,9 +1,7 @@
 import type { Query, SectionProps } from "./types";
-import { ScrollHere } from "./scroll-here";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { resolveRules } from "@/domain/rules";
-import { FormatSummary } from "@/components/organizer/format-summary";
 import { FormatSyncNotice } from "@/components/organizer/format-sync";
 import { Button } from "@/components/ui/button";
 import { FORMAT_ERROR_KEYS, storedResultSchema, type StoredResult } from "@/lib/formats/pipeline";
@@ -73,8 +71,6 @@ export async function FormatSection({ id, query: rawQuery, own }: SectionProps) 
 
   return (
     <>
-      <ScrollHere enabled={own} key={JSON.stringify(query)} id="format-section" />
-      <h2 id="format-section" className="scroll-mt-24 border-t pt-6 font-display text-2xl font-bold">{f.title}</h2>
 
       {query.generated === "1" ? (
         <p role="status" className="rounded-lg border p-3 text-sm">{f.generated}</p>
@@ -108,8 +104,6 @@ export async function FormatSection({ id, query: rawQuery, own }: SectionProps) 
           {f.editWish}
         </Link>
       </section>
-
-      <FormatSummary tournamentId={id} planning={planning} showEditLink={false} />
 
       {locked ? null : <FormatSyncNotice tournamentId={id} planning={planning} canApply={canEdit} showInSync={query.planned === "1"} />}
 

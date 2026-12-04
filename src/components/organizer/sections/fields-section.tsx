@@ -21,7 +21,6 @@ export async function FieldsSection({ id, query: rawQuery, own }: SectionProps) 
 
   return (
     <>
-      <h2 id="fields-section" className="scroll-mt-24 font-display text-2xl font-bold">{t.planning.fields.title}</h2>
 
       {errorKey ? (
         <p role="alert" className="rounded-lg border border-destructive/50 p-3 text-sm text-destructive">{t.planning.errors[errorKey]}</p>

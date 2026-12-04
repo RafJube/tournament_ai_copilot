@@ -175,7 +175,7 @@ export const en: Messages = {
       generate: "Generate 3 proposals",
       generateHelp: "Each generation counts toward your daily limit.",
       readOnly: "Proposals can be generated and applied while the tournament is a draft.",
-      illustration: { kickerDefault: "Format in force", titleDefault: "Default format of the sport", steps: { chosen: "Chosen", chosenHelp: "the tournament rules are up to date", applied: "Applied", appliedHelp: "the pools and the schedule follow this format", notApplied: "Not applied yet", notAppliedHelp: "the pools and the schedule do not follow this format yet", changed: "Changed since the choice", changedHelp: "the tournament settings are no longer those of the proposal" }, differencesTitle: "What differs", changedLine: "{label}: {current} (proposal: {chosen})", title: "Chosen format", teams: "{n} teams", teamsOne: "{n} team", match: "Match {n} min", pause: "Break {n} min", noPause: "Back-to-back matches, no break", matches: "Matches", total: "Estimated duration", fields: "Fields", fits: "Fits the desired schedule ({budget})", over: "Exceeds the desired schedule by {over} ({budget} available)" },
+      illustration: { kickerDefault: "Format used", titleDefault: "Tournament format", steps: { chosen: "Chosen", chosenHelp: "the tournament rules are up to date", applied: "Applied", appliedHelp: "the pools and the schedule follow this format", notApplied: "Not applied yet", notAppliedHelp: "the pools and the schedule do not follow this format yet", changed: "Changed since the choice", changedHelp: "the tournament settings are no longer those of the proposal" }, differencesTitle: "What differs", changedLine: "{label}: {current} (proposal: {chosen})", title: "Chosen format", teams: "{n} teams", teamsOne: "{n} team", match: "Match {n} min", pause: "Break {n} min", noPause: "Back-to-back matches, no break", matches: "Matches", total: "Estimated duration", fields: "Fields", fits: "Fits the desired schedule ({budget})", over: "Exceeds the desired schedule by {over} ({budget} available)" },
       retainedTitle: "Chosen format",
       fitsBudget: "Fits the desired time ({budget} available).",
       overBudget: "Exceeds the desired time by {over} ({budget} available).",
@@ -245,6 +245,8 @@ export const en: Messages = {
         scheduleWarning: "An existing schedule is not recalculated: regenerate it after changing the date, the sport or the time between matches.",
         fields: "Fields",
         manageFields: "Manage fields",
+        saveStarted: "Save",
+        startedNote: "The tournament has started: only the name and the display of the overall ranking can still be changed, as well as the status and visibility below.",
         save: "Save settings",
         errors: {
           invalid: "Please check the form fields.",
@@ -297,6 +299,7 @@ export const en: Messages = {
     },
   },
   planning: {
+    subtabs: { fields: "Fields", pools: "Pools", settings: "Configuration", format: "AI format" },
     nav: { teams: "Teams", setup: "Fields and pools", schedule: "Matches", tournament: "Tournament and format" },
     poolPrefix: "Pool",
     fields: {
