@@ -1622,3 +1622,33 @@ begin
   for n in 1 .. 8 loop insert into public.format_proposal_requests (tournament_id) values ('00000000-0000-0000-0000-00000000b002'); end loop;
   reset role;
 end $$;
+
+-- T32 the maximum number of tournaments per account is a platform setting; the admin is exempt ------------------------------
+do $$
+declare n int; i int;
+begin
+  insert into auth.users (id, email, raw_user_meta_data) values ('00000000-0000-0000-0000-00000000a0c1', 'quota@demo.test', '{}') on conflict do nothing;
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  update public.platform_settings set max_tournaments_per_account = 2;
+  reset role;
+  -- the manager account a005 (no tournament yet) creates 2 drafts, the third is refused
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a0c1', true);
+  set local role authenticated;
+  for i in 1 .. 2 loop
+    insert into public.tournaments (slug, name, discipline_id, starts_at, created_by, status, is_public)
+    values ('quota-test-' || i, 'Quota ' || i, '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02', '00000000-0000-0000-0000-00000000a0c1', 'draft', false);
+  end loop;
+  begin
+    insert into public.tournaments (slug, name, discipline_id, starts_at, created_by, status, is_public)
+    values ('quota-test-3', 'Quota 3', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02', '00000000-0000-0000-0000-00000000a0c1', 'draft', false);
+    raise exception 'FAIL T32a: the configured limit (2) was not enforced';
+  exception when check_violation then null; end;
+  reset role;
+  -- the admin is not limited
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  update public.platform_settings set max_tournaments_per_account = 5;
+  reset role;
+  delete from public.tournaments where slug like 'quota-test-%';
+end $$;

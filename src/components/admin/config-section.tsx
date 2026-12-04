@@ -4,7 +4,7 @@ import { Label } from "@/components/ui/label";
 import { requireAdmin } from "@/lib/auth/guards";
 import { getI18n } from "@/lib/i18n/server";
 import { loadPlatformSettings } from "@/lib/platform/settings";
-import { AI_DAILY_MAX, AI_DAILY_MIN, AI_PROPOSAL_MAX, AI_PROPOSAL_MIN, DEFAULT_SETTINGS } from "@/lib/platform/schema";
+import { MAX_TOURNAMENTS_MAX, MAX_TOURNAMENTS_MIN, AI_DAILY_MAX, AI_DAILY_MIN, AI_PROPOSAL_MAX, AI_PROPOSAL_MIN, DEFAULT_SETTINGS } from "@/lib/platform/schema";
 import { BrandColorField } from "@/components/admin/brand-color-field";
 import { removeLogo, updatePlatformSettings, uploadLogo } from "@/app/admin/config/actions";
 
@@ -36,6 +36,11 @@ export async function ConfigSection({ query }: { query: Record<string, string | 
           <Label htmlFor="aiDailyLimit">{c.aiDailyLimit}</Label>
           <Input id="aiDailyLimit" name="aiDailyLimit" type="number" inputMode="numeric" min={AI_DAILY_MIN} max={AI_DAILY_MAX} step={1} required defaultValue={settings.aiDailyLimit} className="w-24" />
           <p className="text-xs text-muted-foreground">{c.aiDailyLimitHelp.replace("{min}", String(AI_DAILY_MIN)).replace("{max}", String(AI_DAILY_MAX))}</p>
+        </div>
+        <div className="flex flex-col gap-2">
+          <Label htmlFor="maxTournaments">{c.maxTournaments}</Label>
+          <Input id="maxTournaments" name="maxTournaments" type="number" inputMode="numeric" min={MAX_TOURNAMENTS_MIN} max={MAX_TOURNAMENTS_MAX} step={1} required defaultValue={settings.maxTournaments} className="w-24" />
+          <p className="text-xs text-muted-foreground">{c.maxTournamentsHelp.replace("{min}", String(MAX_TOURNAMENTS_MIN)).replace("{max}", String(MAX_TOURNAMENTS_MAX))}</p>
         </div>
         <div><Button type="submit">{c.save}</Button></div>
       </form>

@@ -6,6 +6,7 @@ import { describeRounds } from "@/lib/organizer/roundsText";
 import { resolveRules } from "@/domain/rules";
 import { FormatSyncNotice } from "@/components/organizer/format-sync";
 import { Button } from "@/components/ui/button";
+import { PendingSubmit } from "@/components/ui/pending-submit";
 import { FORMAT_ERROR_KEYS, storedResultSchema, type StoredResult } from "@/lib/formats/pipeline";
 import { getI18n } from "@/lib/i18n/server";
 import { loadPlatformSettings } from "@/lib/platform/settings";
@@ -137,9 +138,7 @@ export async function FormatSection({ id, query: rawQuery, own }: SectionProps) 
       {locked ? null : canEdit ? (
         <form action={generateProposals} className="flex flex-col gap-2">
           <input type="hidden" name="tournamentId" value={id} />
-          <div>
-            <Button type="submit">{f.generate.replace("{n}", String(proposalCount))}</Button>
-          </div>
+          <PendingSubmit pendingLabel={f.generating} pendingHint={f.generatingHint}>{f.generate.replace("{n}", String(proposalCount))}</PendingSubmit>
           <p className="text-xs text-muted-foreground">{f.generateHelp}</p>
         </form>
       ) : (

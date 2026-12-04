@@ -10,8 +10,8 @@ import { MyTeamView } from "@/components/tournament/my-team-view";
 import { OverallStandings, Standings, type PoolStandings } from "@/components/tournament/standings";
 import { StatusBadge } from "@/components/tournament/status-badge";
 import { Teams } from "@/components/tournament/teams";
-import { computeOverallRanking } from "@/domain/overallRanking";
-import { computeStandings } from "@/domain/standings";
+import type { FinalRow, OverallRow } from "@/domain";
+import { computePoolGroups, computeTournamentRanking, stageLabel } from "@/lib/tournaments/ranking";
 import { formatDate, formatTime } from "@/lib/format";
 import { getI18n } from "@/lib/i18n/server";
 import { getPublicTournament } from "@/lib/tournaments/public";
@@ -43,39 +43,16 @@ async function TournamentContent({ params, searchParams }: { params: PageProps<"
   const tab: Tab = (TABS as readonly string[]).includes(requested) ? (requested as Tab) : fallback;
   const teamId = one(query.team);
 
-  // standings per pool, from the finished matches; shown as soon as one match is finished
-  const standingGroups: PoolStandings[] =
-    tournament.standings && tournament.matches.some((m) => m.status === "done")
-      ? tournament.pools.map((pool) => {
-          const forfeited = new Set(tournament.matches.map((m) => m.forfeitTeamId).filter((x): x is string => !!x));
-          const names = new Map(pool.teams.map((team) => [team.id, team.name]));
-          const rows = computeStandings(
-            pool.teams.map((team) => team.id),
-            tournament.matches
-              .filter((m) => m.poolId === pool.id && m.teamAId !== null && m.teamBId !== null)
-              .map((m) => ({ teamA: m.teamAId as string, teamB: m.teamBId as string, scoreA: m.scoreA, scoreB: m.scoreB, status: m.status, sets: m.sets, forfeitBy: m.forfeitTeamId })),
-            tournament.standings!.rules,
-            tournament.standings!.kind,
-            (id) => names.get(id) ?? id,
-            { trackSetPoints: tournament.standings!.trackSetPoints },
-          ).map((row) => ({ ...row, teamName: `${names.get(row.teamId) ?? "?"}${forfeited.has(row.teamId) ? ` (${t.organizer.forfeitBadge.toLowerCase()})` : ""}` }));
-          return { poolId: pool.id, poolName: pool.name, rows };
-        })
-      : [];
+  // standings per pool (of every round), from the finished matches; shown as soon as one match is finished
+  const forfeited = new Set(tournament.matches.map((m) => m.forfeitTeamId).filter((x): x is string => !!x));
+  const groups = computePoolGroups(tournament, (id, name) => `${name}${forfeited.has(id) ? ` (${t.organizer.forfeitBadge.toLowerCase()})` : ""}`);
+  const standingGroups: PoolStandings[] = groups.map(({ poolId, poolName, rows }) => ({ poolId, poolName, rows }));
 
-  // overall ranking of the whole tournament, only when the organizer asked for it
-  const overall = tournament.showOverallRanking
-    ? computeOverallRanking(
-        standingGroups.flatMap((group) =>
-          group.rows.map((row) => ({
-            teamId: row.teamId, teamName: row.teamName, poolId: group.poolId, poolName: group.poolName, rank: row.rank,
-            played: row.played, wins: row.wins, draws: row.draws, losses: row.losses,
-            scoreFor: row.scoreFor, scoreAgainst: row.scoreAgainst, difference: row.difference, pointDifference: row.pointDifference, points: row.points,
-          })),
-        ),
-        tournament.standings?.overallRanking,
-      )
-    : [];
+  // overall ranking of the whole tournament, only when the organizer asked for it: it follows how far each team went (final phase, later rounds)
+  const overall = tournament.showOverallRanking ? computeTournamentRanking(tournament, groups) : [];
+
+  // several rounds / a final phase: say how far each team went
+  const stageText = tournament.rounds.plan.length > 1 ? (row: OverallRow): string | null => stageLabel((row as FinalRow).stage, t) : undefined;
 
   const counted = tournament.matches.filter((m) => m.status !== "cancelled");
   const played = counted.filter((m) => m.status === "done").length;
@@ -145,7 +122,7 @@ async function TournamentContent({ params, searchParams }: { params: PageProps<"
           standingGroups.length > 0 ? (
             <>
               <div className="flex justify-end"><LiveRefresh tournamentId={tournament.id} liveLabel={t.tournament.live} /></div>
-              {overall.length > 0 ? <OverallStandings rows={overall} poolOrder={tournament.pools.map((p) => p.id)} criteria={tournament.standings?.overallRanking ?? ["points", "difference"]} labels={t.tournament.standings} /> : null}
+              {overall.length > 0 ? <OverallStandings stageText={stageText} rows={overall} poolOrder={tournament.pools.map((p) => p.id)} criteria={tournament.standings?.overallRanking ?? ["points", "difference"]} labels={t.tournament.standings} /> : null}
               <Standings groups={standingGroups} labels={t.tournament.standings} />
             </>
           ) : (

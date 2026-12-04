@@ -15,10 +15,14 @@ export async function loadPlatformSettings(): Promise<PlatformSettings> {
   try {
     const { url, anonKey } = getSupabaseEnv();
     const client = createClient(url, anonKey, { auth: { persistSession: false } });
-    let { data, error } = await client.from("platform_settings").select("brand_color, ai_proposal_count, ai_daily_limit, logo_version").maybeSingle();
-    // before migration 0030 there is no ai_daily_limit column: read the rest
-    if (error?.code === "42703") ({ data, error } = await client.from("platform_settings").select("brand_color, ai_proposal_count, logo_version").maybeSingle());
-    return error ? DEFAULT_SETTINGS : normalizeSettings(data);
+    // newer columns first; before migrations 0030 / 0031 they do not exist (42703): read what the database has
+    let data: unknown = null;
+    let error: { code?: string } | null = null;
+    for (const columns of ["brand_color, ai_proposal_count, ai_daily_limit, max_tournaments_per_account, logo_version", "brand_color, ai_proposal_count, ai_daily_limit, logo_version", "brand_color, ai_proposal_count, logo_version"]) {
+      ({ data, error } = await client.from("platform_settings").select(columns).maybeSingle());
+      if (error?.code !== "42703") break;
+    }
+    return error ? DEFAULT_SETTINGS : normalizeSettings(data as Parameters<typeof normalizeSettings>[0]);
   } catch {
     return DEFAULT_SETTINGS;
   }

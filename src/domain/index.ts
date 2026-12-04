@@ -21,3 +21,4 @@ export * from "./plan";
 export * from "./referenceUpdates";
 export * from "./dependencies";
 export * from "./placeholders";
+export * from "./finalRanking";

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { compareFormatWithPlanning, effectivePoolCount, missingTeamCount, placeholderNames, resolveRules, type SyncIssue } from "@/domain";
-import { Button } from "@/components/ui/button";
+import { PendingSubmit } from "@/components/ui/pending-submit";
 import { applyFormat } from "@/app/organizer/[id]/format/actions";
 import { getI18n } from "@/lib/i18n/server";
 import { describeSyncIssue } from "@/lib/organizer/syncText";
@@ -92,9 +92,7 @@ export async function FormatSyncNotice({
               <p className="text-xs text-muted-foreground">{s.fillHelp}</p>
             </fieldset>
           ) : null}
-          <div>
-            <Button type="submit">{s.apply}</Button>
-          </div>
+          <PendingSubmit pendingLabel={s.applying} pendingHint={s.applyingHint}>{s.apply}</PendingSubmit>
         </form>
       ) : issues.length > 0 ? (
         <Link href={`/organizer/${tournamentId}/format`} className="text-sm underline underline-offset-4">

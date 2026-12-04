@@ -39,6 +39,36 @@ describe("serializeSchedule", () => {
   });
 });
 
+describe("serializeSchedule: final phase and winner", () => {
+  const m = (over: Partial<PublicTournament["matches"][number]>) => ({
+    id: "x", poolId: null, tour: 1, stage: "pool" as const, bracket: null, roundNo: null, slot: null, fieldName: "Terrain 1", teamA: "", teamB: "", teamAId: null, teamBId: null,
+    sourceA: null, sourceB: null, startsAt: "2027-06-12T07:00:00Z", endsAt: "2027-06-12T07:30:00Z", status: "done" as const, scoreA: null, scoreB: null, sets: null,
+    forfeitTeamId: null, delayMinutes: 0, finishedAt: null, ...over,
+  });
+  const two: PublicTournament = {
+    ...tournament, status: "done", discipline: "Football",
+    standings: { rules: { win: 3, draw: 1, loss: 0, tiebreakers: [], head_to_head: "mini_table" } as never, kind: "score", trackSetPoints: false, overallRanking: ["points", "difference"] },
+    pools: [{ id: "p1", name: "Poule A", tour: 1, teams: [{ id: "a", name: "Alpha" }, { id: "b", name: "Bravo" }] }, { id: "p2", name: "Poule B", tour: 1, teams: [{ id: "c", name: "Charlie" }, { id: "d", name: "Delta" }] }],
+    rounds: { plan: [{ tour: 1, type: "pools", pools: 2, qualifiers: 1, brackets: 1, size: null }, { tour: 2, type: "knockout", pools: 0, qualifiers: 0, brackets: 1, size: 2 }] as never, projected: [] },
+    matches: [
+      m({ id: "1", poolId: "p1", teamA: "Alpha", teamB: "Bravo", teamAId: "a", teamBId: "b", scoreA: 2, scoreB: 0 }),
+      m({ id: "2", poolId: "p2", teamA: "Charlie", teamB: "Delta", teamAId: "c", teamBId: "d", scoreA: 1, scoreB: 0 }),
+      m({ id: "3", tour: 2, stage: "knockout", bracket: 1, roundNo: 0, slot: 0, teamA: "Alpha", teamB: "Charlie", teamAId: "a", teamBId: "c", scoreA: 0, scoreB: 3 }),
+    ],
+  };
+  it("names the winner of each finished match and the champion of the final phase", () => {
+    const r = serializeSchedule(two, { locale: "fr" });
+    expect(r.matches.map((x) => x.winner)).toEqual(["Alpha", "Charlie", "Charlie"]);
+    expect(r.matches[2]).toMatchObject({ round: 2, stage: "knockout", phase: expect.stringContaining("Finale") });
+    expect(r.outcome).toMatchObject({ champion: "Charlie", runnerUp: "Alpha" });
+    expect(r.outcome.ranking.slice(0, 2)).toMatchObject([{ rank: 1, team: "Charlie", reached: "Vainqueur" }, { rank: 2, team: "Alpha", reached: "Finaliste" }]);
+  });
+  it("does not name a champion before the final is played", () => {
+    const open = { ...two, matches: two.matches.map((x) => (x.stage === "knockout" ? { ...x, status: "scheduled" as const, scoreA: null, scoreB: null } : x)) };
+    expect(serializeSchedule(open, { locale: "en" }).outcome.champion).toBeNull();
+  });
+});
+
 describe("serializeTeams / serializeTournamentList", () => {
   it("lists team names only (no ids, e-mails or managers)", () => {
     const json = JSON.stringify(serializeTeams(tournament, "fr"));

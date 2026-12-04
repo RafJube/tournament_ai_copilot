@@ -36,3 +36,7 @@ Codes : `200`, `400` (slug ou paramètre invalide), `401` (clé absente ou incor
 curl -H "Authorization: Bearer $N8N_API_KEY" \
   "https://tournament-ai-copilot.vercel.app/api/n8n/tournaments/le-hackathon-du-filet/schedule?team=ace&lang=fr"
 ```
+
+
+## Résultat du tournoi (chat)
+`GET /api/n8n/tournaments/{slug}/schedule` renvoie, en plus des matchs, un bloc `outcome` : `champion` (vainqueur du tableau principal, `null` tant que la finale n'est pas jouée), `runnerUp`, `consolationChampion`, `leaderOfPools` (tournoi terminé sans phase finale), `ranking` (rang, équipe, parcours) ; et par match : `round`, `stage`, `phase`, `winner`. Le workflow WF04 s'en sert pour répondre à « qui a gagné ? ».

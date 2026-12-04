@@ -170,3 +170,8 @@ html.dark {
   --chat--input--background: var(--card);
   --chat--input--text-color: var(--foreground);
 }
+
+@keyframes loader-slide {
+  0% { left: -35%; }
+  100% { left: 100%; }
+}

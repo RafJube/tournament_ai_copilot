@@ -55,7 +55,7 @@ export function Standings({ groups, labels }: { groups: PoolStandings[]; labels:
 }
 
 // Overall ranking of the whole tournament (organizer's option): one table, every team, with its pool.
-export function OverallStandings({ rows, criteria, poolOrder, labels }: { rows: OverallRow[]; criteria: readonly string[]; poolOrder: readonly string[]; labels: Messages["tournament"]["standings"] }) {
+export function OverallStandings({ rows, criteria, poolOrder, labels, stageText }: { rows: OverallRow[]; criteria: readonly string[]; poolOrder: readonly string[]; labels: Messages["tournament"]["standings"]; stageText?: (row: OverallRow) => string | null }) {
   const poolIndexOf = new Map(poolOrder.map((id, index) => [id, index]));
   const names = labels.overallCriteria as Record<string, string>;
   const order = criteria.map((key) => names[key] ?? key).join(", ");
@@ -81,7 +81,7 @@ export function OverallStandings({ rows, criteria, poolOrder, labels }: { rows: 
             {rows.map((row) => (
               <tr key={row.teamId} className={`border-b last:border-0 ${row.overallRank === 1 ? "bg-sun/15" : ""}`}>
                 <td className="px-2 py-2 text-left font-display text-lg font-bold tabular-nums">{row.overallRank}{row.tied ? "=" : ""}</td>
-                <td className="px-1 py-2 text-left font-medium">{row.teamName}</td>
+                <td className="px-1 py-2 text-left font-medium">{row.teamName}{stageText && stageText(row) ? <span className="block text-xs font-semibold text-muted-foreground">{stageText(row)}</span> : null}</td>
                 <td className="px-1 py-2 text-left"><span className={`rounded-full px-2 py-0.5 text-xs font-bold ${poolColor(poolIndexOf.get(row.poolId)).chip}`}>{row.poolName}</span></td>
                 <td className="px-1 py-2 text-right tabular-nums">{row.played}</td>
                 <td className="px-1 py-2 text-right tabular-nums">{row.wins}</td>
@@ -94,7 +94,7 @@ export function OverallStandings({ rows, criteria, poolOrder, labels }: { rows: 
           </tbody>
         </table>
       </div>
-      <p className="text-xs text-muted-foreground">{labels.overallLegend.replace("{criteria}", order)}</p>
+      <p className="text-xs text-muted-foreground">{(stageText ? labels.overallLegendRounds : labels.overallLegend).replace("{criteria}", order)}</p>
     </section>
   );
 }
