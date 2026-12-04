@@ -1551,3 +1551,50 @@ begin
   if k <> 0 or exists (select 1 from public.tournaments where id = v_t) then raise exception 'FAIL T28: tournament not fully deleted (%)', k; end if;
   reset role;
 end $$;
+
+-- T29 an organizer deletes a draft tournament, not a published one ---------------------------------------------------
+do $$
+declare v_t uuid := gen_random_uuid(); n integer;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, status) values (v_t, 'organizer-delete-test', 'OrgDelete', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02', 'draft');
+  reset role;
+  insert into public.tournament_members values (v_t, '00000000-0000-0000-0000-00000000a004', 'organizer', now());
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a004', true);
+  set local role authenticated;
+  -- the open tournament of this organizer cannot be deleted by them
+  delete from public.tournaments where id = '00000000-0000-0000-0000-00000000b002';
+  get diagnostics n = row_count;
+  if n <> 0 then raise exception 'FAIL T29a: organizer deleted a published tournament'; end if;
+  -- the draft can
+  delete from public.tournaments where id = v_t;
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL T29b: organizer could not delete a draft'; end if;
+  reset role;
+end $$;
+
+-- T30 platform settings: everyone reads, only a platform admin changes ---------------------------------------------
+do $$
+declare n integer;
+begin
+  set local role anon;
+  select count(*) into n from public.platform_settings where brand_color = '#0D1C2D' and ai_proposal_count = 3;
+  if n <> 1 then raise exception 'FAIL T30a: anon cannot read the default settings'; end if;
+  reset role;
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a004', true);
+  set local role authenticated;
+  update public.platform_settings set ai_proposal_count = 5;
+  get diagnostics n = row_count;
+  if n <> 0 then raise exception 'FAIL T30b: a non-admin changed the settings'; end if;
+  reset role;
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  update public.platform_settings set ai_proposal_count = 4, brand_color = '#112233';
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL T30c: the admin could not change the settings'; end if;
+  begin update public.platform_settings set ai_proposal_count = 9; raise exception 'FAIL T30d: out-of-range count accepted'; exception when check_violation then null; end;
+  begin update public.platform_settings set logo_data = 'data:text/html;base64,AAAA'; raise exception 'FAIL T30e: non-image logo accepted'; exception when check_violation then null; end;
+  update public.platform_settings set ai_proposal_count = 3, brand_color = '#0D1C2D';
+  reset role;
+end $$;

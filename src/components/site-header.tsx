@@ -3,6 +3,7 @@ import { LocaleSwitcher } from "@/components/locale-switcher";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { getI18n } from "@/lib/i18n/server";
 import { summarizeFunctions, type UserFunction } from "@/lib/organizer/roles";
+import { loadPlatformSettings } from "@/lib/platform/settings";
 import { createClient } from "@/lib/supabase/server";
 
 // Who is signed in, for display only (access control never relies on the header: pages, actions and RLS re-check).
@@ -28,13 +29,16 @@ async function loadSignedInUser() {
 export async function SiteHeader() {
   const { t, locale } = await getI18n();
   const user = await loadSignedInUser();
+  const { logoVersion } = await loadPlatformSettings(); // the logo set in Admin > Config (default: public/logo.svg)
   const label = (f: UserFunction) => (f === "admin" ? t.nav.admin : t.dashboard.roles[f]);
   const functions = user?.functions.map(label).join(" · ") ?? "";
 
   return (
     <header className="border-b-4 border-court bg-card">
       <nav className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 text-sm">
-        <Link href="/" className="font-display text-xl font-bold uppercase tracking-wide text-primary">
+        <Link href="/" className="flex items-center gap-2.5 font-display text-xl font-bold uppercase tracking-wide text-primary">
+          {/* eslint-disable-next-line @next/next/no-img-element -- a small logo, possibly an SVG */}
+          <img src={logoVersion > 0 ? `/logo?v=${logoVersion}` : "/logo.svg"} alt="" width={36} height={36} className="size-9 shrink-0 rounded-md object-contain" />
           {t.appName}
         </Link>
         <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">

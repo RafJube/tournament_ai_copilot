@@ -21,6 +21,7 @@ export type RequestSource = {
   sport: { slug: string; name: string; defaultRules: unknown; ruleLimits: unknown };
   fieldCount: number;
   locale: "fr" | "en";
+  proposalCount?: number;
 };
 
 const breakFrom = (rules: unknown): number => {
@@ -69,6 +70,7 @@ export function buildProposalRequest(source: RequestSource): ProposalRequest {
     },
     description: source.tournament.formatDescription ?? "",
     locale: source.locale,
+    ...(source.proposalCount ? { proposalCount: source.proposalCount } : {}),
   };
 }
 

@@ -8,6 +8,7 @@ import { FormatSyncNotice } from "@/components/organizer/format-sync";
 import { Button } from "@/components/ui/button";
 import { FORMAT_ERROR_KEYS, storedResultSchema, type StoredResult } from "@/lib/formats/pipeline";
 import { getI18n } from "@/lib/i18n/server";
+import { loadPlatformSettings } from "@/lib/platform/settings";
 import { loadPlanning } from "@/lib/organizer/load";
 import { createClient } from "@/lib/supabase/server";
 import { canEditTournament, isFormatLocked } from "@/lib/tournaments/schemas";
@@ -19,6 +20,7 @@ export async function FormatSection({ id, query: rawQuery, own }: SectionProps) 
   const { t } = await getI18n();
   const query: Query = own ? rawQuery : {};
   const f = t.organizer.format;
+  const proposalCount = (await loadPlatformSettings()).aiProposalCount; // Admin > Config
 
   const supabase = await createClient();
   const [{ data: tournament }, { data: isAdmin }, { data: latest }] = await Promise.all([
@@ -136,7 +138,7 @@ export async function FormatSection({ id, query: rawQuery, own }: SectionProps) 
         <form action={generateProposals} className="flex flex-col gap-2">
           <input type="hidden" name="tournamentId" value={id} />
           <div>
-            <Button type="submit">{f.generate}</Button>
+            <Button type="submit">{f.generate.replace("{n}", String(proposalCount))}</Button>
           </div>
           <p className="text-xs text-muted-foreground">{f.generateHelp}</p>
         </form>

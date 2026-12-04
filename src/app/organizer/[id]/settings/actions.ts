@@ -121,7 +121,7 @@ export async function updateTournamentDetails(formData: FormData) {
   redirect(`${base}?saved=1`);
 }
 
-// Deletes the tournament and everything in it (teams, pools, matches, fields...: cascade). Platform admin only (RLS tournaments_delete);
+// Deletes the tournament and everything in it (teams, pools, matches, fields...: cascade). Platform admin, or an organizer while it is a draft (RLS tournaments_delete);
 // the name must be typed again, re-checked here.
 const deleteSchema = z.object({ tournamentId: z.guid(), confirmName: z.string().max(200) });
 export async function deleteTournament(formData: FormData) {
@@ -133,9 +133,10 @@ export async function deleteTournament(formData: FormData) {
 
   const supabase = await createClient();
   const { data: isAdmin } = await supabase.rpc("is_platform_admin");
-  if (isAdmin !== true) redirect(`${base}?error=deleteForbidden`);
-  const { data: current } = await supabase.from("tournaments").select("name, slug").eq("id", tournamentId).maybeSingle();
+  const { data: current } = await supabase.from("tournaments").select("name, slug, status").eq("id", tournamentId).maybeSingle();
   if (!current) redirect("/dashboard");
+  // a platform admin deletes any tournament, an organizer only a draft (RLS tournaments_delete checks it too)
+  if (isAdmin !== true && current.status !== "draft") redirect(`${base}?error=deleteForbidden`);
   if (confirmName.trim() !== current.name.trim()) redirect(`${base}?error=deleteName`);
 
   const { data, error } = await supabase.from("tournaments").delete().eq("id", tournamentId).select("id");

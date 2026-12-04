@@ -42,6 +42,8 @@ const startsAt = localDate(t.startsAt), endsAt = localDate(t.endsAt);
 const description = typeof body.description === 'string' ? body.description.trim() : '';
 if (description.length > 2000) fail('description too long');
 const locale = body.locale === 'en' ? 'en' : 'fr';
+// nombre de propositions demandé (réglage de la plateforme) : 1 à 5, 3 par défaut
+const count = isInt(body.proposalCount, 1, 5) ? body.proposalCount : 3;
 
 // la description est un SOUHAIT : on empêche un texte de fermer ou d'imiter les blocs de données
 const wish = description.replaceAll('<<<', '‹‹‹').replaceAll('>>>', '›››');
@@ -94,7 +96,7 @@ TIME BUDGET: when DATA.constraints.timeBudgetMinutes is a number, the whole tour
 
 WHAT TO DO:
 - "interpreted": translate ONLY what the wish explicitly states into rules (e.g. "4 pools" -> pool_count 4; "pools then quarter-finals" -> rounds). A wish about rounds overrides the round values currently in DATA.constraints.rounds. If the wish is empty or unclear, use {} and say so in notes. Never invent a wish.
-- Give exactly 3 proposals. Proposal 1 is the closest to the wish that the limits and constraints allow (wish_fit "full" if fully respected, "partial" otherwise, and list the deviations). Proposals 2 and 3 are different alternatives (wish_fit "alternative") and each deviation must say how it differs from the wish. If there is no wish, make 3 sensible variants (wish_fit "alternative").
+- Give exactly ${count} proposal${count === 1 ? '' : 's'}. Proposal 1 is the closest to the wish that the limits and constraints allow (wish_fit "full" if fully respected, "partial" otherwise, and list the deviations).${count > 1 ? ' The other proposals are different alternatives (wish_fit "alternative") and each deviation must say how it differs from the wish.' : ''} If there is no wish, make ${count} sensible variant${count === 1 ? '' : 's'} (wish_fit "alternative").
 - If a wish exceeds a limit, propose the closest allowed value and say so in deviations.
 - Write title, summary, notes and deviations in the language given in DATA ("fr" = French, "en" = English). Keep each text short.
 

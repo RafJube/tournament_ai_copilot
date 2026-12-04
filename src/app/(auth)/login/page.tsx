@@ -33,6 +33,7 @@ async function LoginCard({ searchParams }: { searchParams: PageProps<"/login">["
           </p>
         ) : null}
         <AuthForm mode="login" action={login} next={next} labels={t.auth} />
+        <p className="text-sm"><Link href="/forgot-password" className="underline">{t.auth.forgot}</Link></p>
         <p className="text-sm text-muted-foreground">
           {t.auth.noAccount}{" "}
           <Link href={next ? `/signup?next=${encodeURIComponent(next)}` : "/signup"} className="underline">

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Tournament AI Copilot">
+  <rect width="64" height="64" rx="14" fill="#0D1C2D"/>
+  <!-- the bracket of a tournament: four teams, two semi-finals, one final -->
+  <g fill="none" stroke="#FFFFFF" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 16h10c4 0 6 2 6 6v6"/>
+    <path d="M12 48h10c4 0 6-2 6-6v-6"/>
+    <path d="M28 32h10"/>
+  </g>
+  <!-- the ball that reaches the final, and the spark of the "AI" copilot -->
+  <circle cx="46" cy="32" r="9" fill="#F28C28"/>
+  <path d="M41 32h10M46 27v10" stroke="#0D1C2D" stroke-width="2.4" stroke-linecap="round" opacity=".35"/>
+  <path d="M52 12l1.8 4.2L58 18l-4.2 1.8L52 24l-1.8-4.2L46 18l4.2-1.8z" fill="#FFD84D"/>
+</svg>

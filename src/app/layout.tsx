@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { Barlow, Barlow_Condensed, Geist_Mono } from "next/font/google";
 import { SiteHeader } from "@/components/site-header";
+import { brandCss } from "@/lib/platform/schema";
+import { loadPlatformSettings } from "@/lib/platform/settings";
 import "./globals.css";
 
 // Scoreboard look: Barlow for text, Barlow Condensed for titles, times and scores
@@ -21,7 +23,8 @@ export const metadata: Metadata = {
 // Applies the saved theme (else the system preference) before first paint to avoid a flash.
 const themeScript = `try{var s=localStorage.getItem("theme");var d=s?s==="dark":window.matchMedia("(prefers-color-scheme: dark)").matches;document.documentElement.classList.toggle("dark",d)}catch(e){}`;
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default async function RootLayout({ children }: LayoutProps<"/">) {
+  const { brandColor } = await loadPlatformSettings(); // the dominant colour, set in Admin > Config (cached)
   return (
     <html
       lang="fr"
@@ -30,6 +33,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        <style dangerouslySetInnerHTML={{ __html: brandCss(brandColor) }} />
       </head>
       <body className="min-h-full flex flex-col">
         {/* language and session are request data: they must be read under <Suspense> (Cache Components) */}

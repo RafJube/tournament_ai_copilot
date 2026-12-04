@@ -20,6 +20,7 @@ import {
 } from "@/lib/formats/pipeline";
 import { getI18n } from "@/lib/i18n/server";
 import { applyFormatPlan, checkApplyFormat } from "@/lib/organizer/planning";
+import { loadPlatformSettings } from "@/lib/platform/settings";
 import { createClient } from "@/lib/supabase/server";
 import { parseVenueDateTime } from "@/lib/time";
 import { loadEndsAt } from "@/lib/tournaments/endsAt";
@@ -44,7 +45,7 @@ async function loadContext(supabase: Supabase, tournamentId: string) {
   return { tournament, sport, fieldCount: count ?? 0, isAdmin: isAdmin === true, endsAt: await loadEndsAt(supabase, tournamentId) };
 }
 
-// Step 1 of the AI process: ask n8n for 3 proposals, validate them with code, store the validated result.
+// Step 1 of the AI process: ask n8n for the configured number of proposals (3 by default), validate them with code, store the validated result.
 export async function generateProposals(formData: FormData) {
   const idCheck = z.guid().safeParse(formData.get("tournamentId"));
   if (!idCheck.success) redirect("/dashboard");
@@ -67,6 +68,7 @@ export async function generateProposals(formData: FormData) {
     sport: { slug: sport.slug, name: sport.name, defaultRules: sport.default_rules, ruleLimits: sport.rule_limits },
     fieldCount,
     locale,
+    proposalCount: (await loadPlatformSettings()).aiProposalCount, // Admin > Config
   });
 
   const webhook = { url: process.env.N8N_FORMAT_WEBHOOK_URL, secret: process.env.N8N_WEBHOOK_SECRET };

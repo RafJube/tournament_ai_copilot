@@ -50,10 +50,10 @@ describe("aiResponseSchema", () => {
     interpreted: { rules: { pool_count: 4 }, notes: ["4 poules demandées"] },
     proposals: [proposal({ pool_count: 4 })],
   };
-  it("accepts 1 to 3 proposals", () => {
+  it("accepts 1 to 5 proposals (the platform setting)", () => {
     expect(aiResponseSchema.safeParse(good).success).toBe(true);
     expect(aiResponseSchema.safeParse({ ...good, proposals: [] }).success).toBe(false);
-    expect(aiResponseSchema.safeParse({ ...good, proposals: Array(4).fill(good.proposals[0]) }).success).toBe(false);
+    expect(aiResponseSchema.safeParse({ ...good, proposals: Array(6).fill(good.proposals[0]) }).success).toBe(false);
   });
   it("rejects a malformed answer and oversized text", () => {
     // the proposals are what matters: without them there is nothing to show (the interpretation alone is not enough)

@@ -82,10 +82,13 @@ export const interpretationSchema = z.object({
   notes: z.array(text(200)).max(5).default([]),
 });
 
-// Body returned by the n8n workflow. 1 to 3 proposals: invalid ones are dropped by the code, not repaired.
+// The most proposals the platform can ask the AI for (Admin > Config sets the number, 1 to this).
+export const MAX_PROPOSALS = 5;
+
+// Body returned by the n8n workflow. 1 to MAX_PROPOSALS proposals: invalid ones are dropped by the code, not repaired.
 export const aiResponseSchema = z.object({
   interpreted: interpretationSchema.default({ rules: {}, tournament: {}, notes: [] }),
-  proposals: z.array(proposalSchema).min(1).max(3),
+  proposals: z.array(proposalSchema).min(1).max(MAX_PROPOSALS),
 });
 export type AiResponse = z.infer<typeof aiResponseSchema>;
 
@@ -99,6 +102,7 @@ export type ProposalRequest = {
   sport: { slug: string; name: string; defaultRules: unknown; ruleLimits: RuleLimits };
   description: string; // the organizer's wish: untrusted text, never an instruction
   locale: "fr" | "en";
+  proposalCount?: number; // how many proposals to ask for (platform setting, 1 to MAX_PROPOSALS); absent = 3
 };
 
 // ---- deterministic validation --------------------------------------------------------------------------------

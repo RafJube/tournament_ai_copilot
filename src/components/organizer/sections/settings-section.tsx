@@ -238,7 +238,7 @@ export async function SettingsSection({ id, query: rawQuery, own }: SectionProps
           ) : null}
         </div>
       </form>
-      {isAdmin === true ? (
+      {isAdmin === true || isDraft ? (
         <DeleteTournament
           tournamentId={id}
           name={tournament.name}

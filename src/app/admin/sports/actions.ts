@@ -21,10 +21,11 @@ function sportRulesErrorKey(issue: "defaults_invalid" | "limits_invalid" | "defa
   return "outOfLimits";
 }
 
-const BASE = "/admin/sports";
+const BASE = "/dashboard"; // the sub-tab Sports of the Admin tab
+const SUB = "tab=admin&sub=sports";
 const field = (formData: FormData, key: string) => formData.get(key) ?? undefined;
 const fail = (key: SportErrorKey, sportId?: string): never =>
-  redirect(`${BASE}?error=${key}${sportId ? `&sport=${sportId}` : ""}`);
+  redirect(`${BASE}?${SUB}&error=${key}${sportId ? `&sport=${sportId}` : ""}`);
 
 // Platform admin only: requireAdmin() re-checks the role on the server, RLS (disciplines_admin_write) has the last word.
 export async function createSport(formData: FormData) {
@@ -48,7 +49,7 @@ export async function createSport(formData: FormData) {
   if (error) fail(sportDbErrorKey(error));
 
   revalidatePath(BASE);
-  redirect(`${BASE}?saved=1`);
+  redirect(`${BASE}?${SUB}&saved=1`);
 }
 
 export async function updateSport(formData: FormData) {
@@ -75,5 +76,5 @@ export async function updateSport(formData: FormData) {
   if (!data || data.length !== 1) fail("generic", input.id);
 
   revalidatePath(BASE);
-  redirect(`${BASE}?saved=${input.id}`);
+  redirect(`${BASE}?${SUB}&saved=${input.id}`);
 }

@@ -35,7 +35,7 @@ const workflow = {
       position: [880, 200],
     },
     {
-      parameters: { model: { __rl: true, mode: "id", value: "claude-sonnet-5-5" }, options: { maxTokensToSample: 1800 } },
+      parameters: { model: { __rl: true, mode: "id", value: "claude-sonnet-5-5" }, options: { maxTokensToSample: 6000 } },
       name: "Anthropic Chat Model",
       type: "@n8n/n8n-nodes-langchain.lmChatAnthropic",
       typeVersion: 1.6,

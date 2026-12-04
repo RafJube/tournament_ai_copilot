@@ -4,9 +4,13 @@ import { logout } from "@/app/auth/actions";
 import { Button } from "@/components/ui/button";
 import { requireUser } from "@/lib/auth/guards";
 import { getI18n } from "@/lib/i18n/server";
+import { ConfigSection } from "@/components/admin/config-section";
+import { SportsSection } from "@/components/admin/sports-section";
 import { StatusBadge } from "@/components/tournament/status-badge";
 import { groupTournamentRoles } from "@/lib/organizer/roles";
 import { createClient } from "@/lib/supabase/server";
+
+const ADMIN_SUBS = ["tournaments", "sports", "config"] as const;
 
 export default function DashboardPage({ searchParams }: PageProps<"/dashboard">) {
   // cookies() (session) and searchParams are runtime data: read them under <Suspense> (Cache Components)
@@ -50,6 +54,8 @@ async function DashboardContent({ searchParams }: { searchParams: PageProps<"/da
   const asked = Array.isArray(query.tab) ? query.tab[0] : query.tab;
   // default: the organizer's tournaments, else the teams, else (administrators) the admin tab
   const fallback: Tab = organized.length > 0 ? "organizations" : (myTeams ?? []).length > 0 ? "teams" : isAdmin ? "admin" : "organizations";
+  const askedSub = Array.isArray(query.sub) ? query.sub[0] : query.sub;
+  const sub = (ADMIN_SUBS as readonly string[]).includes(askedSub ?? "") ? (askedSub as (typeof ADMIN_SUBS)[number]) : "tournaments";
   const tab: Tab = (TABS as readonly string[]).includes(asked ?? "") ? (asked as Tab) : fallback;
 
   const tournamentCard = (item: (typeof tournaments)[number]) => (
@@ -165,14 +171,31 @@ async function DashboardContent({ searchParams }: { searchParams: PageProps<"/da
         ) : null}
 
         {tab === "admin" && isAdmin ? (
-          <section className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-2xl font-bold">{t.organizer.allTournaments}</h2>
-              <Button variant="outline" nativeButton={false} render={<Link href="/admin/sports" />}>{t.dashboard.manageSports}</Button>
-            </div>
-            <p className="text-sm text-muted-foreground">{t.dashboard.adminIntro}</p>
-            <ul className="flex flex-col gap-3">{tournaments.map(tournamentCard)}</ul>
-          </section>
+          <>
+            <nav aria-label="Sub-sections" className="flex gap-1 border-b">
+              {ADMIN_SUBS.map((key) => (
+                <Link
+                  key={key}
+                  href={`/dashboard?tab=admin&sub=${key}`}
+                  aria-current={key === sub ? "page" : undefined}
+                  className={`-mb-px flex min-h-10 items-center border-b-2 px-4 text-base font-semibold transition ${
+                    key === sub ? "border-court text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {t.admin.nav[key]}
+                </Link>
+              ))}
+            </nav>
+            {sub === "tournaments" ? (
+              <section className="flex flex-col gap-3">
+                <h2 className="font-display text-2xl font-bold">{t.organizer.allTournaments}</h2>
+                <p className="text-sm text-muted-foreground">{t.dashboard.adminIntro}</p>
+                <ul className="flex flex-col gap-3">{tournaments.map(tournamentCard)}</ul>
+              </section>
+            ) : null}
+            {sub === "sports" ? <SportsSection query={query} /> : null}
+            {sub === "config" ? <ConfigSection query={query} /> : null}
+          </>
         ) : null}
       </main>
     </>

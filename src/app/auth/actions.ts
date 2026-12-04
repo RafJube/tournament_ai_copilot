@@ -69,3 +69,31 @@ export async function logout() {
   await supabase.auth.signOut();
   redirect("/login");
 }
+
+const forgotSchema = z.object({ email: z.string().trim().email().max(254) });
+const resetSchema = z.object({ password: z.string().min(8).max(200), confirm: z.string().max(200) });
+
+// "Forgot password": sends the reset link. The answer is the SAME whether the account exists or not (nothing is revealed).
+export async function requestPasswordReset(_prev: AuthFormState, formData: FormData): Promise<AuthFormState> {
+  const { t } = await getI18n();
+  const parsed = forgotSchema.safeParse({ email: formData.get("email") });
+  if (!parsed.success) return { error: t.auth.invalidEmail };
+  const origin = (await headers()).get("origin");
+  const supabase = await createClient();
+  await supabase.auth.resetPasswordForEmail(parsed.data.email, origin ? { redirectTo: `${origin}/auth/callback?next=${encodeURIComponent("/reset-password")}` } : undefined);
+  return { message: t.auth.resetSent };
+}
+
+// The link of the e-mail opens a session (auth/callback), then the new password is set for that session.
+export async function updatePassword(_prev: AuthFormState, formData: FormData): Promise<AuthFormState> {
+  const { t } = await getI18n();
+  const parsed = resetSchema.safeParse({ password: formData.get("password"), confirm: formData.get("confirm") });
+  if (!parsed.success) return { error: t.auth.invalidInput };
+  if (parsed.data.password !== parsed.data.confirm) return { error: t.auth.passwordMismatch };
+  const supabase = await createClient();
+  const { data } = await supabase.auth.getUser();
+  if (!data.user) return { error: t.auth.resetExpired };
+  const { error } = await supabase.auth.updateUser({ password: parsed.data.password });
+  if (error) return { error: t.auth.resetFailed };
+  redirect("/dashboard");
+}
