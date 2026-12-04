@@ -118,3 +118,47 @@ export async function checkApplyFormat(tournamentId: string): Promise<ApplyCheck
   if (poolCount === null) return { ok: false, failure: "nothingToPlan" };
   return { ok: true, poolCount, hasExisting: pools.length > 0 || matches.length > 0, existingPools: pools.length, existingMatches: matches.length };
 }
+
+// "Apply the chosen format" in ONE transaction (migration 0022): the pools, the teams in them and the schedule are
+// computed here, in memory, then written together by apply_format(): all or nothing. Every check that can refuse the
+// operation runs BEFORE the write. `poolCount` comes from checkApplyFormat (capped by the accepted teams).
+export async function applyFormatPlan(tournamentId: string, poolPrefix: string, poolCount: number): Promise<PlanningFailure | null> {
+  const { tournament, teams, fields, matches } = await loadPlanning(tournamentId);
+  if (!tournament) return "generic";
+  if (matches.some((m) => isStartedMatch(m.status))) return "locked";
+  let rules;
+  try {
+    rules = resolveRules(tournament.disciplineRules, tournament.rules);
+  } catch {
+    return "rulesInvalid";
+  }
+  const fieldIds = fields.filter((f) => f.is_available).map((f) => f.id);
+  if (fieldIds.length === 0) return "noFields";
+
+  const accepted = teams.filter((team) => team.status === "accepted").map((team) => team.id);
+  const split = assignPools(accepted, poolCount); // registration order, spread over the pools
+  const planPools = split.map((teamIds, index) => ({ poolId: String(index), teamIds })).filter((p) => p.teamIds.length >= 2);
+  if (planPools.length === 0) return "nothingToPlan";
+
+  const planned = generateSchedule({ pools: planPools, fieldIds, startsAt: new Date(tournament.startsAt), rules });
+  if (detectConflicts(planned.map((p, i) => ({ ...p, id: `new-${i}`, status: "scheduled" as const }))).length > 0) return "conflict";
+
+  const pools = split.map((teamIds, index) => ({ name: `${poolPrefix} ${poolLetter(index)}`, team_ids: teamIds }));
+  const rows = planned.map((p) => ({
+    pool_index: Number(p.poolId), field_id: p.fieldId, team_a: p.teamA, team_b: p.teamB,
+    starts_at: p.startsAt.toISOString(), ends_at: p.endsAt.toISOString(),
+  }));
+  const { supabase } = await loadPlanning(tournamentId);
+  const applied = await supabase.rpc("apply_format", { p_tournament_id: tournamentId, p_pools: pools, p_matches: rows });
+  if (!applied.error) return null;
+  if (applied.error.message.includes("matches_started")) return "locked";
+  if (applied.error.message.includes("team_overlap") || applied.error.code === "23P01") return "conflict";
+  if (applied.error.code !== "PGRST202" && applied.error.code !== "42883") return "generic";
+
+  // transitional: before migration 0022 the function does not exist: the former chain of writes
+  const removed = await supabase.from("matches").delete().eq("tournament_id", tournamentId);
+  if (removed.error) return "generic";
+  const poolsFailure = await rebuildPools(tournamentId, poolPrefix, { poolCount });
+  if (poolsFailure) return poolsFailure;
+  return rebuildSchedule(tournamentId);
+}

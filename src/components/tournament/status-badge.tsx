@@ -12,11 +12,19 @@ const STYLE: Record<TournamentStatus, string> = {
   done: "border-muted-foreground/40 bg-muted text-muted-foreground",
 };
 
-export async function StatusBadge({ status }: { status: string | null | undefined }) {
+// on the navy header bands the translucent styles above are hard to read: solid colours there
+const STYLE_ON_DARK: Record<TournamentStatus, string> = {
+  draft: "border-transparent bg-amber-400 text-navy",
+  open: "border-transparent bg-sky-300 text-navy",
+  running: "border-transparent bg-green-400 text-navy",
+  done: "border-transparent bg-white/85 text-navy",
+};
+
+export async function StatusBadge({ status, onDark = false }: { status: string | null | undefined; onDark?: boolean }) {
   if (!isStatus(status)) return null;
   const { t } = await getI18n();
   return (
-    <span className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium ${STYLE[status]}`}>
+    <span className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-bold ${onDark ? STYLE_ON_DARK[status] : STYLE[status]}`}>
       {status === "running" ? <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-green-600" /> : null}
       {t.tournament.badge[status]}
     </span>

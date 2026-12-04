@@ -18,7 +18,7 @@ import {
   type FormatErrorKey,
 } from "@/lib/formats/pipeline";
 import { getI18n } from "@/lib/i18n/server";
-import { checkApplyFormat, rebuildPools, rebuildSchedule } from "@/lib/organizer/planning";
+import { applyFormatPlan, checkApplyFormat } from "@/lib/organizer/planning";
 import { createClient } from "@/lib/supabase/server";
 import { loadEndsAt } from "@/lib/tournaments/endsAt";
 import { canEditTournament, isFormatLocked } from "@/lib/tournaments/schemas";
@@ -172,14 +172,9 @@ export async function applyFormat(formData: FormData) {
   if (check.hasExisting && !confirm) return fail("confirm");
 
   const { t } = await getI18n();
-  if (check.existingMatches > 0) {
-    const removed = await supabase.from("matches").delete().eq("tournament_id", tournamentId);
-    if (removed.error) return fail("generic");
-  }
-  const poolsFailure = await rebuildPools(tournamentId, t.planning.poolPrefix, { poolCount: check.poolCount });
-  if (poolsFailure) return fail(poolsFailure === "matchesExist" || poolsFailure === "noPools" ? "generic" : poolsFailure);
-  const scheduleFailure = await rebuildSchedule(tournamentId);
-  if (scheduleFailure) return fail(scheduleFailure === "matchesExist" || scheduleFailure === "noPools" ? "generic" : scheduleFailure);
+  // pools, teams and schedule are replaced together, all or nothing (migration 0022)
+  const failure = await applyFormatPlan(tournamentId, t.planning.poolPrefix, check.poolCount);
+  if (failure) return fail(failure === "matchesExist" || failure === "noPools" ? "generic" : failure);
 
   revalidatePath(`/organizer/${tournamentId}`, "layout");
   redirect(`${base}?planned=1`);

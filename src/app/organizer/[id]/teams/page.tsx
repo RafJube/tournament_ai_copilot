@@ -1,5 +1,3 @@
-import { TournamentStatusBadge } from "@/components/tournament/status-badge";
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { z } from "zod";
@@ -14,11 +12,16 @@ import { cancelForfeit, forfeitTeam, setTeamStatus } from "./actions";
 
 export default function OrganizerTeamsPage({ params, searchParams }: PageProps<"/organizer/[id]/teams">) {
   return (
-    <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-6 px-4 py-6">
+    <>
+      <Suspense fallback={null}>
+        <OrganizerNav params={params} current="teams" />
+      </Suspense>
+      <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-6">
       <Suspense fallback={null}>
         <Content params={params} searchParams={searchParams} />
       </Suspense>
-    </main>
+      </main>
+    </>
   );
 }
 
@@ -67,17 +70,12 @@ async function Content({
 
   return (
     <>
-      <OrganizerNav id={id} current="teams" />
       <header className="flex flex-col gap-1">
-        <h1 className="text-xl font-semibold">{t.organizer.teamsTitle}</h1>
-        <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-          <TournamentStatusBadge tournamentId={id} />
-          {tournament.name} · {accepted}
+        <h2 className="font-display text-2xl font-bold">{t.organizer.teamsTitle}</h2>
+        <p className="text-sm text-muted-foreground">
+          {accepted}
           {tournament.capacity ? ` / ${tournament.capacity}` : ""} {t.organizer.places}
         </p>
-        <Link href={`/t/${tournament.slug}`} className="text-sm underline underline-offset-4">
-          {t.organizer.backToTournament}
-        </Link>
       </header>
 
       {errorKey ? (

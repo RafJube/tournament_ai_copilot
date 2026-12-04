@@ -89,7 +89,7 @@ async function TournamentContent({ params, searchParams }: { params: PageProps<"
             <p className="text-sm font-semibold uppercase tracking-widest text-sun">{tournament.discipline}</p>
             <div className="flex flex-wrap items-center gap-3">
               <h1 className="font-display text-4xl font-extrabold leading-none text-balance sm:text-5xl">{tournament.name}</h1>
-              <StatusBadge status={tournament.status} />
+              <StatusBadge status={tournament.status} onDark />
             </div>
             <p className="text-white/75">
               {formatDate(tournament.startsAt, locale)}

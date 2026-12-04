@@ -3,6 +3,7 @@ import { compareFormatWithPlanning, effectivePoolCount, resolveRules, type SyncI
 import { Button } from "@/components/ui/button";
 import { applyFormat } from "@/app/organizer/[id]/format/actions";
 import { getI18n } from "@/lib/i18n/server";
+import { describeSyncIssue } from "@/lib/organizer/syncText";
 import { toDomainMatch, type PlanningContext } from "@/lib/organizer/load";
 
 // Tells the organizer whether the pools and the schedule follow the format chosen on the "AI format" tab.
@@ -40,22 +41,14 @@ export async function FormatSyncNotice({
   const { t } = await getI18n();
   const s = t.planning.sync;
   const fill = (text: string, values: Record<string, number>) => Object.entries(values).reduce((acc, [k, v]) => acc.replace(`{${k}}`, String(v)), text);
-  const describe = (issue: SyncIssue): string => {
-    switch (issue.kind) {
-      case "pools_missing": return fill(s.poolsMissing, { expected: issue.expected });
-      case "pools_differ": return fill(s.poolsDiffer, { actual: issue.actual, expected: issue.expected });
-      case "schedule_missing": return s.scheduleMissing;
-      case "duration_differs": return fill(s.durationDiffers, { actual: issue.actual, expected: issue.expected });
-      case "break_differs": return fill(s.breakDiffers, { actual: issue.actual, expected: issue.expected });
-    }
-  };
+  const describe = (issue: SyncIssue): string => describeSyncIssue(issue, s);
   const effective = effectivePoolCount(rules.pool_count, accepted);
   const capped = effective !== null && effective < rules.pool_count;
   const existingPools = planning.pools.length;
   const existingMatches = planning.matches.length;
 
   return (
-    <section className="flex flex-col gap-3 rounded-lg border border-amber-500/50 p-4" aria-label={s.title}>
+    <section className={`flex flex-col gap-3 rounded-lg border p-4 ${issues.length === 0 ? "" : "border-amber-500/50"}`} aria-label={s.title}>
       <h2 className="font-medium">{s.title}</h2>
       {issues.length === 0 ? (
         <p className="text-sm">{s.inSync}</p>
@@ -69,7 +62,8 @@ export async function FormatSyncNotice({
       {capped && effective !== null ? (
         <p className="text-sm text-muted-foreground">{fill(s.capped, { requested: rules.pool_count, accepted, effective })}</p>
       ) : null}
-      {canApply ? (
+      {canApply && issues.length > 0 ? (
+        // nothing to apply when the pools and the schedule already follow the format
         <form action={applyFormat} className="flex flex-col gap-3">
           <input type="hidden" name="tournamentId" value={tournamentId} />
           {existingPools > 0 || existingMatches > 0 ? (

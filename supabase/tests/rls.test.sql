@@ -1308,3 +1308,67 @@ begin
     raise exception 'FAIL T22e: schedule replaced while a match is in progress'; exception when check_violation then null; end;
   reset role;
 end $$;
+
+-- T23 apply_format: pools + teams + schedule in one transaction, all or nothing ---------------------------------
+do $$
+declare
+  v_t uuid := gen_random_uuid(); f1 uuid := gen_random_uuid();
+  s1 uuid := gen_random_uuid(); s2 uuid := gen_random_uuid(); s3 uuid := gen_random_uuid(); s4 uuid := gen_random_uuid();
+  n integer; k integer; pc integer; r record;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at) values (v_t, 'apply-format-test', 'ApplyFormat', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02');
+  insert into public.fields (id, tournament_id, name) values (f1, v_t, 'F1');
+  insert into public.teams (id, tournament_id, name, contact_email, status) values
+    (s1, v_t, 'A', 'a@demo.test', 'accepted'), (s2, v_t, 'B', 'b@demo.test', 'accepted'),
+    (s3, v_t, 'C', 'c@demo.test', 'accepted'), (s4, v_t, 'D', 'd@demo.test', 'accepted');
+
+  -- two pools of two teams, one match each
+  select public.apply_format(v_t,
+    jsonb_build_array(jsonb_build_object('name', 'Poule A', 'team_ids', jsonb_build_array(s1, s2)), jsonb_build_object('name', 'Poule B', 'team_ids', jsonb_build_array(s3, s4))),
+    jsonb_build_array(
+      jsonb_build_object('pool_index', 0, 'field_id', f1, 'team_a', s1, 'team_b', s2, 'starts_at', '2027-12-05 09:00+02', 'ends_at', '2027-12-05 09:30+02'),
+      jsonb_build_object('pool_index', 1, 'field_id', f1, 'team_a', s3, 'team_b', s4, 'starts_at', '2027-12-05 09:40+02', 'ends_at', '2027-12-05 10:10+02'))) into n;
+  select count(*) into pc from public.pools where tournament_id = v_t;
+  if n <> 2 or pc <> 2 then raise exception 'FAIL T23a: expected 2 matches / 2 pools, got % / %', n, pc; end if;
+  select count(*) into k from public.matches m join public.pools p on p.id = m.pool_id and p.name = 'Poule B' where m.team_a = s3;
+  if k <> 1 then raise exception 'FAIL T23b: a match is not tied to its pool'; end if;
+  select pool_position into k from public.teams where id = s2;
+  if k <> 1 then raise exception 'FAIL T23c: team position in the pool is %', k; end if;
+
+  -- a second call REPLACES everything (one pool this time, no duplicates)
+  select public.apply_format(v_t,
+    jsonb_build_array(jsonb_build_object('name', 'Poule A', 'team_ids', jsonb_build_array(s1, s2, s3, s4))),
+    '[]'::jsonb) into n;
+  select count(*) into pc from public.pools where tournament_id = v_t;
+  select count(*) into k from public.matches where tournament_id = v_t;
+  if n <> 0 or pc <> 1 or k <> 0 then raise exception 'FAIL T23d: not replaced (% / % / %)', n, pc, k; end if;
+
+  -- all or nothing: an overlapping match makes the whole call fail; the previous pools stay
+  begin perform public.apply_format(v_t,
+      jsonb_build_array(jsonb_build_object('name', 'X', 'team_ids', jsonb_build_array(s1, s2)), jsonb_build_object('name', 'Y', 'team_ids', jsonb_build_array(s3, s4))),
+      jsonb_build_array(
+        jsonb_build_object('pool_index', 0, 'field_id', f1, 'team_a', s1, 'team_b', s2, 'starts_at', '2027-12-05 09:00+02', 'ends_at', '2027-12-05 10:00+02'),
+        jsonb_build_object('pool_index', 1, 'field_id', f1, 'team_a', s3, 'team_b', s4, 'starts_at', '2027-12-05 09:30+02', 'ends_at', '2027-12-05 10:30+02')));
+    raise exception 'FAIL T23e: overlapping plan accepted'; exception when exclusion_violation then null; end;
+  select count(*) into pc from public.pools where tournament_id = v_t and name = 'Poule A';
+  select count(*) into k from public.teams where tournament_id = v_t and pool_id is not null;
+  if pc <> 1 or k <> 4 then raise exception 'FAIL T23f: a refused plan changed the pools (% / %)', pc, k; end if;
+
+  -- all or nothing: an unknown team makes the whole call fail
+  begin perform public.apply_format(v_t,
+      jsonb_build_array(jsonb_build_object('name', 'Z', 'team_ids', jsonb_build_array(s1, gen_random_uuid()))), '[]'::jsonb);
+    raise exception 'FAIL T23g: unknown team accepted'; exception when invalid_parameter_value then null; end;
+  select count(*) into pc from public.pools where tournament_id = v_t and name = 'Poule A';
+  if pc <> 1 then raise exception 'FAIL T23h: a refused plan changed the pools'; end if;
+
+  -- refused once a match is in progress
+  perform public.apply_format(v_t,
+    jsonb_build_array(jsonb_build_object('name', 'Poule A', 'team_ids', jsonb_build_array(s1, s2))),
+    jsonb_build_array(jsonb_build_object('pool_index', 0, 'field_id', f1, 'team_a', s1, 'team_b', s2, 'starts_at', '2027-12-05 09:00+02', 'ends_at', '2027-12-05 09:30+02')));
+  update public.matches set status = 'in_progress' where tournament_id = v_t;
+  begin perform public.apply_format(v_t, jsonb_build_array(jsonb_build_object('name', 'Q', 'team_ids', '[]'::jsonb)), '[]'::jsonb);
+    raise exception 'FAIL T23i: format applied while a match is in progress'; exception when check_violation then null; end;
+  reset role;
+end $$;

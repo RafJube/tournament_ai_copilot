@@ -32,6 +32,7 @@ export const en: Messages = {
     title: "My account",
     hello: "Hello",
     admin: "Platform administrator",
+    tabs: { teams: "My teams", organizations: "My organizations", admin: "Admin" }, noOrganizations: "You are not organizing any tournament yet.", browse: "Browse tournaments", publicPage: "Public page", adminIntro: "Every tournament of the platform and the management of sports.", teamsIntro: "The teams you registered to a tournament.",
     myTournaments: "My tournaments",
     createTournament: "Create a tournament",
     manageSports: "Manage sports",
@@ -125,7 +126,7 @@ export const en: Messages = {
     forfeitReplannedMany: "Schedule recalculated: {n} matches moved.",
     forfeitReplannedNone: "Schedule checked: no other match to move.",
     forfeitGain: "Estimated end moved up by {min} min.",
-    forfeitReplanFailed: "The schedule could not be recalculated ({reason}): regenerate the remaining matches from the Schedule tab.",
+    forfeitReplanFailed: "The schedule could not be recalculated ({reason}): regenerate the remaining matches from the Matches tab.",
     cancelForfeit: "Cancel the forfeit",
     forfeitCancelled: "Forfeit cancelled: {n} match to replay, schedule recalculated.",
     forfeitCancelledMany: "Forfeit cancelled: {n} matches to replay, schedule recalculated.",
@@ -174,6 +175,7 @@ export const en: Messages = {
       generate: "Generate 3 proposals",
       generateHelp: "Each generation counts toward your daily limit.",
       readOnly: "Proposals can be generated and applied while the tournament is a draft.",
+      illustration: { kickerDefault: "Format in force", titleDefault: "Default format of the sport", steps: { chosen: "Chosen", chosenHelp: "the tournament rules are up to date", applied: "Applied", appliedHelp: "the pools and the schedule follow this format", notApplied: "Not applied yet", notAppliedHelp: "the pools and the schedule do not follow this format yet", changed: "Changed since the choice", changedHelp: "the tournament settings are no longer those of the proposal" }, differencesTitle: "What differs", changedLine: "{label}: {current} (proposal: {chosen})", title: "Chosen format", teams: "{n} teams", teamsOne: "{n} team", match: "Match {n} min", pause: "Break {n} min", noPause: "Back-to-back matches, no break", matches: "Matches", total: "Estimated duration", fields: "Fields", fits: "Fits the desired schedule ({budget})", over: "Exceeds the desired schedule by {over} ({budget} available)" },
       retainedTitle: "Chosen format",
       fitsBudget: "Fits the desired time ({budget} available).",
       overBudget: "Exceeds the desired time by {over} ({budget} available).",
@@ -191,8 +193,8 @@ export const en: Messages = {
       estimated: "estimated duration",
       forTeams: "computed for {teams} teams (maximum capacity)",
       choose: "Choose this format",
-      chosen: "Format applied",
-      applyNote: "This choice updates the tournament rules. The pool count and the schedule are not recalculated: use the Pools and Schedule tabs.",
+      chosen: "Chosen proposal",
+      applyNote: "This choice updates the tournament rules. The pool count and the schedule are not recalculated: use the Pools and Matches tabs.",
       droppedNote: "{count} proposal(s) discarded by the check.",
       settingLabels: {
         pool_count: "Pools",
@@ -223,7 +225,7 @@ export const en: Messages = {
       configUrl: "Variable N8N_FORMAT_WEBHOOK_URL missing or empty on the server (check the deployment environment, then redeploy).",
       configSecret: "Variable N8N_WEBHOOK_SECRET missing or shorter than 32 characters on the server (check the deployment environment, then redeploy).",
       generated: "Proposals generated.",
-      appliedOk: "Format applied to the tournament rules.",
+      appliedOk: "Format chosen: the tournament rules are up to date. It still has to be applied to the pools and the schedule (block below).",
       planningApplied: "Format applied: pools created and schedule generated.",
     },
     settings: {
@@ -295,7 +297,7 @@ export const en: Messages = {
     },
   },
   planning: {
-    nav: { teams: "Teams", fields: "Fields", pools: "Pools", schedule: "Matches", settings: "Tournament", format: "AI format" },
+    nav: { teams: "Teams", setup: "Fields and pools", schedule: "Matches", tournament: "Tournament and format" },
     poolPrefix: "Pool",
     fields: {
       title: "Fields",
@@ -348,7 +350,8 @@ export const en: Messages = {
         confirm: "I confirm the deletion of the {count} match(es)",
         action: "Delete the schedule and unlock the pools",
       },
-      lockedHelp: "A schedule exists: delete it from the Schedule tab before changing the pools.",
+      lockedHelp: "A schedule exists: delete it from the Matches tab before changing the pools.",
+      frozenBanner: { title: "Pools frozen", text: "Matches have been played or are under way: the pools can no longer be changed and the schedule can no longer be deleted." },
     },
     scores: {
       title: "Scores",
@@ -478,7 +481,7 @@ export const en: Messages = {
       edit: "Choose or change the format",
     },
     sync: {
-      title: "Chosen format and schedule",
+      title: "Applying it to the pools and the schedule",
       inSync: "The pools and the schedule follow the chosen format.",
       poolsMissing: "No pools: the format expects {expected}.",
       poolsDiffer: "{actual} existing pool(s), the format expects {expected}.",
@@ -493,7 +496,7 @@ export const en: Messages = {
     },
     errors: {
       invalid: "Invalid data.",
-      matchesExist: "A schedule already exists: delete it from the Schedule tab before changing the pools.",
+      matchesExist: "A schedule already exists: delete it from the Matches tab before changing the pools.",
       noPools: "Create the pools first.",
       noFields: "Add at least one available field.",
       nothingToPlan: "No pool has at least 2 accepted teams.",

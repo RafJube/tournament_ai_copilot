@@ -345,3 +345,11 @@ Tout est dans `disciplines.default_rules` (pas de logique par sport dans le code
 ## Vue « Les matchs » (fusion Planning + Scores)
 
 Planning et Scores étaient deux écrans sur les mêmes matchs. Ils sont fusionnés dans `/organizer/[id]/schedule` (onglet « Les matchs ») : une carte par match avec horaire, terrain, poule, drag & drop, démarrer, saisie du score en direct / terminer, correction d'un match terminé (repliée), retard, annulation. `/organizer/[id]/scores` redirige vers cette page. `saveResultAction` (`scores/actions.ts`) revient toujours sur la page fusionnée (`?saved=<matchId>` ou `?error=<clé>&m=<matchId>`) ; le formulaire de score est le composant `components/organizer/score-form.tsx`.
+
+## « Appliquer un format » atomique (migration 0022)
+
+`applyFormat` enchaînait trois écritures (supprimer les matchs, recréer les poules et affecter les équipes, régénérer le planning) : un échec au milieu laissait un tournoi à moitié transformé. Désormais `applyFormatPlan` (`src/lib/organizer/planning.ts`) calcule tout en mémoire (répartition des équipes, matchs, contrôle de conflits) AVANT toute écriture, puis appelle la fonction SQL `apply_format(tournoi, poules, matchs)` qui écrit le tout dans une seule transaction (tout ou rien). Elle s'exécute avec les droits de l'appelant (RLS, garde des équipes et contrainte d'exclusion de terrain restent actifs) et refuse un tournoi dont un match est en cours ou terminé. Tant que la migration n'est pas appliquée, l'ancien enchaînement sert de repli. Tests SQL : T23.
+
+## Onglets organisateur fusionnés
+
+La navigation organisateur passe à 4 onglets : **Les équipes**, **Terrains et poules**, **Les matchs**, **Tournoi et format**. Chaque onglet fusionné empile les anciens écrans comme sections (`src/components/organizer/sections/` : `FieldsSection`, `PoolsSection`, `SettingsSection`, `FormatSection`, assemblées par `group-page.tsx`). Les anciennes routes (`/fields`, `/pools`, `/settings`, `/format`) existent toujours : les actions y redirigent. Une route n'affiche les messages de l'URL (`?error=`, `?saved=`…) que dans SA section (`own`), et `ScrollHere` ramène sur la section basse (Poules, Format IA) après une action.

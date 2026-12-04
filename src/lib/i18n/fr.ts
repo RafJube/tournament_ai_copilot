@@ -32,6 +32,7 @@ export const fr = {
     title: "Mon espace",
     hello: "Bonjour",
     admin: "Administrateur de la plateforme",
+    tabs: { teams: "Mes équipes", organizations: "Mes organisations", admin: "Admin" }, noOrganizations: "Vous n'organisez aucun tournoi pour le moment.", browse: "Voir les tournois", publicPage: "Page publique", adminIntro: "Tous les tournois de la plateforme et la gestion des sports.", teamsIntro: "Les équipes que vous avez inscrites à un tournoi.",
     myTournaments: "Mes tournois",
     createTournament: "Créer un tournoi",
     manageSports: "Gérer les sports",
@@ -125,7 +126,7 @@ export const fr = {
     forfeitReplannedMany: "Planning recalculé : {n} matchs déplacés.",
     forfeitReplannedNone: "Planning vérifié : aucun autre match à déplacer.",
     forfeitGain: "Fin estimée avancée de {min} min.",
-    forfeitReplanFailed: "Le planning n'a pas pu être recalculé ({reason}) : regénérez les matchs restants depuis l'onglet Planning.",
+    forfeitReplanFailed: "Le planning n'a pas pu être recalculé ({reason}) : regénérez les matchs restants depuis l'onglet Les matchs.",
     cancelForfeit: "Annuler le forfait",
     forfeitCancelled: "Forfait annulé : {n} match à rejouer, planning recalculé.",
     forfeitCancelledMany: "Forfait annulé : {n} matchs à rejouer, planning recalculé.",
@@ -174,6 +175,7 @@ export const fr = {
       generate: "Générer 3 propositions",
       generateHelp: "Chaque génération compte pour votre limite quotidienne.",
       readOnly: "Les propositions se génèrent et s'appliquent tant que le tournoi est en brouillon.",
+      illustration: { kickerDefault: "Format en vigueur", titleDefault: "Format par défaut du sport", steps: { chosen: "Choisi", chosenHelp: "les règles du tournoi sont à jour", applied: "Appliqué", appliedHelp: "les poules et le planning suivent ce format", notApplied: "Pas encore appliqué", notAppliedHelp: "les poules et le planning ne suivent pas encore ce format", changed: "Modifié depuis le choix", changedHelp: "les réglages du tournoi ne sont plus ceux de la proposition" }, differencesTitle: "Ce qui diffère", changedLine: "{label} : {current} (proposition : {chosen})", title: "Format choisi", teams: "{n} équipes", teamsOne: "{n} équipe", match: "Match {n} min", pause: "Pause {n} min", noPause: "Matchs enchaînés, sans pause", matches: "Matchs", total: "Durée estimée", fields: "Terrains", fits: "Tient dans l'horaire souhaité ({budget})", over: "Dépasse l'horaire souhaité de {over} ({budget} disponibles)" },
       retainedTitle: "Format retenu",
       fitsBudget: "Tient dans l'horaire souhaité ({budget} disponibles).",
       overBudget: "Dépasse l'horaire souhaité de {over} ({budget} disponibles).",
@@ -191,8 +193,8 @@ export const fr = {
       estimated: "durée estimée",
       forTeams: "calculé pour {teams} équipes (capacité maximale)",
       choose: "Choisir ce format",
-      chosen: "Format appliqué",
-      applyNote: "Ce choix met à jour les règles du tournoi. Le nombre de poules et le planning ne sont pas recalculés : passez par les onglets Poules et Planning.",
+      chosen: "Proposition choisie",
+      applyNote: "Ce choix met à jour les règles du tournoi. Le nombre de poules et le planning ne sont pas recalculés : passez par les onglets Poules et Les matchs.",
       droppedNote: "{count} proposition(s) écartée(s) par la vérification.",
       settingLabels: {
         pool_count: "Poules",
@@ -223,7 +225,7 @@ export const fr = {
       configUrl: "Variable N8N_FORMAT_WEBHOOK_URL absente ou vide sur le serveur (vérifiez l'environnement du déploiement, puis redéployez).",
       configSecret: "Variable N8N_WEBHOOK_SECRET absente ou de moins de 32 caractères sur le serveur (vérifiez l'environnement du déploiement, puis redéployez).",
       generated: "Propositions générées.",
-      appliedOk: "Format appliqué aux règles du tournoi.",
+      appliedOk: "Format choisi : les règles du tournoi sont à jour. Il reste à l'appliquer aux poules et au planning (bloc ci-dessous).",
       planningApplied: "Format appliqué : poules créées et planning généré.",
     },
     settings: {
@@ -295,7 +297,7 @@ export const fr = {
     },
   },
   planning: {
-    nav: { teams: "Les équipes", fields: "Terrains", pools: "Poules", schedule: "Les matchs", settings: "Tournoi", format: "Format IA" },
+    nav: { teams: "Les équipes", setup: "Terrains et poules", schedule: "Les matchs", tournament: "Tournoi et format" },
     poolPrefix: "Poule",
     fields: {
       title: "Terrains",
@@ -348,7 +350,8 @@ export const fr = {
         confirm: "Je confirme la suppression des {count} match(s)",
         action: "Supprimer le planning et déverrouiller les poules",
       },
-      lockedHelp: "Un planning existe : supprimez-le depuis l'onglet Planning avant de modifier les poules.",
+      lockedHelp: "Un planning existe : supprimez-le depuis l'onglet Les matchs avant de modifier les poules.",
+      frozenBanner: { title: "Poules figées", text: "Des matchs ont été joués ou sont en cours : les poules ne peuvent plus être modifiées et le planning ne peut plus être supprimé." },
     },
     scores: {
       title: "Scores",
@@ -478,7 +481,7 @@ export const fr = {
       edit: "Choisir ou modifier le format",
     },
     sync: {
-      title: "Format choisi et planning",
+      title: "Application aux poules et au planning",
       inSync: "Les poules et le planning suivent le format choisi.",
       poolsMissing: "Aucune poule : le format en prévoit {expected}.",
       poolsDiffer: "{actual} poule(s) existante(s), le format en prévoit {expected}.",
@@ -493,7 +496,7 @@ export const fr = {
     },
     errors: {
       invalid: "Données invalides.",
-      matchesExist: "Un planning existe déjà : supprimez-le depuis l'onglet Planning avant de modifier les poules.",
+      matchesExist: "Un planning existe déjà : supprimez-le depuis l'onglet Les matchs avant de modifier les poules.",
       noPools: "Créez d'abord les poules.",
       noFields: "Ajoutez au moins un terrain disponible.",
       nothingToPlan: "Aucune poule n'a au moins 2 équipes acceptées.",

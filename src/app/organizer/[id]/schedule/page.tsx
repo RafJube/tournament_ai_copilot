@@ -1,5 +1,4 @@
 import { loadEndsAt } from "@/lib/tournaments/endsAt";
-import { TournamentStatusBadge } from "@/components/tournament/status-badge";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { z } from "zod";
@@ -21,11 +20,16 @@ import { cancelDelayAction, clearScheduleAction, delayMatchAction, generateSched
 
 export default function SchedulePage({ params, searchParams }: PageProps<"/organizer/[id]/schedule">) {
   return (
-    <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col gap-6 px-4 py-6">
+    <>
+      <Suspense fallback={null}>
+        <OrganizerNav params={params} current="schedule" />
+      </Suspense>
+      <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-6">
       <Suspense fallback={null}>
         <Content params={params} searchParams={searchParams} />
       </Suspense>
-    </main>
+      </main>
+    </>
   );
 }
 
@@ -97,11 +101,7 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
 
   return (
     <>
-      <OrganizerNav id={id} current="schedule" />
-      <header>
-        <h1 className="text-xl font-semibold">{t.planning.schedule.title}</h1>
-        <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">{tournament.name} <TournamentStatusBadge tournamentId={id} /></p>
-      </header>
+      <h2 className="font-display text-2xl font-bold">{t.planning.schedule.title}</h2>
       <FormatSummary tournamentId={id} planning={planning} />
       <FormatSyncNotice tournamentId={id} planning={planning} />
 
