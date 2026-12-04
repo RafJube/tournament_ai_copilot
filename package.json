@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "vitest run"
+    "test": "vitest run",
+    "seed:demo": "esbuild scripts/build-demo-seed.ts --bundle --platform=node --format=esm --outfile=.seed-build.mjs --log-level=warning && node .seed-build.mjs && rm -f .seed-build.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

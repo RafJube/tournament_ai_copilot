@@ -1,392 +1,475 @@
--- seed_demo_tournaments.sql — DEV / DEMO ONLY. Re-runnable: it REPLACES its own 5 tournaments (ids ...b101 to ...b105)
--- and everything attached to them. Nothing else is touched (the Hackathon of seed_tournament.sql, accounts, sports).
+-- seed_demo_tournaments.sql — DEV / DEMO ONLY. GENERATED FILE: do not edit by hand, run `npm run seed:demo` (src/lib/demoSeed/generate.ts).
+-- Re-runnable: it REPLACES its own 9 tournaments (ids ...b201 to ...b209) and the 5 older demo ones (...b101 to ...b105), with everything attached
+-- to them. Nothing else is touched (the Hackathon of seed_tournament.sql, accounts, sports).
 --
--- Prerequisites, in this order: the migrations, seed_disciplines.sql, and an ACCOUNT for the owner below
--- (sign up on the site first: the seed does not create accounts and never sets a password).
+-- Prerequisites, in this order: the migrations, seed_disciplines.sql, and the ACCOUNT of the owner below (it must exist: sign up on the site first;
+-- the seed never creates accounts and never sets a password).
 --
--- OWNER: change the e-mail on the line "c_owner_email" if needed. It is the only place where it appears.
--- (If this file is pushed to a PUBLIC repository, that address becomes public: replace it before pushing.)
+-- OWNER of the 9 tournaments: 7ad43a69-302b-4dd2-af68-380ce4d44a49 (the only place where it appears: constant c_owner).
 --
--- What it creates (same owner for all; the 16 funny team names of seed_tournament.sql are reused):
---   1. "Coupe du Compilateur"        football à 5   FINISHED  16 teams, 2 rounds: 4 pools of 4, then a final phase (main + consolation bracket)   (every match played, with scores)
---   2. "Le Tournoi du Pull Request"  basket 3x3     RUNNING   2 rounds: 3 pools of 4, then a direct-elimination bracket of 8 (quarter-finals: the 2 first of each pool + the 2 best 3rds)
---                                                             (some pool matches played, one in progress, the rest to come; the bracket is planned too, teams to be
---                                                              determined; the AI's first proposal is the chosen format)
---   3. "Challenge Hand-Over"         handball       OPEN      one pool of 8, 2 x 20 min             (registrations: 6 accepted, 1 pending, 1 waiting list)
---   4. "Badminton Open Source"       badminton      DRAFT     4 pools of 3, 2 sets to 21            (private, no team yet)
---   5. "Volley des Développeurs"     volleyball     FINISHED  2 pools of 4, sets AND points of each set recorded (shows the set-based tie-breakers)
--- Times of the running tournament follow the moment the seed is run (it starts 2 hours before), the finished one is in the past.
+-- What it creates: 3 tournaments for each status (finished, running, registrations open), one per number of rounds:
+--   1 round  : volleyball      8 teams, 2 pools of 4 (sets, with the points of every set)
+--   2 rounds : basketball 3x3  16 teams, 4 pools of 4, then a bracket of 8 (quarter-finals, semi-finals, final)
+--   3 rounds : football à 5    16 teams, 4 pools of 4, then 2 pools of 4 for the 8 qualified teams, then a bracket of 4 (semi-finals, final)
+-- Finished: every match played (past). Running: the matches already over are finished, one time slot is IN PROGRESS, the rest is to come; the later
+-- rounds are planned from the start, their teams "to be determined" until the previous round is over. Open: registrations in progress
+-- (accepted, pending, waiting list), no pool and no schedule yet. Every tournament has its three AI proposals, the first one chosen.
+-- Teams: the 16 funny names of seed_tournament.sql. Results follow the strength of the teams (no upset), so every ranking is unambiguous.
+-- The times of the running tournaments follow the moment the seed is run; the finished ones are in the past, the open ones in the future.
 
--- ---------------------------------------------------------------------------------------------
--- helpers (session-local, they disappear at the end of the session)
--- ---------------------------------------------------------------------------------------------
-
--- work table of the schedule builder: created once per session, emptied by each call
-do $$ begin if to_regclass('pg_temp.seed_queue') is not null then drop table pg_temp.seed_queue; end if; end $$;
-create temp table seed_queue (seq serial, pool_id uuid, rnd integer, team_a uuid, team_b uuid, placed boolean default false);
-
--- the 16 team names of seed_tournament.sql, in the same order
-create function pg_temp.seed_names() returns text[] language sql immutable as $$
-  select array[
-    'Les Block-Chaînes', 'Ace as a Service', 'Les Passeurs de Paquets', 'Les Libéros Linux',
-    'Attaque DDoS', 'Git Push --Force', 'Les 404 Introuvables', 'Les Débogueurs Anonymes',
-    'Ctrl+Alt+Smash', 'Les Pare-Feu Percés', 'Les Smash-Cookies', 'Les Mots de Passe 123456',
-    'Les Lag Spikes', 'Le Cloud Hybride', 'Les Zéros et les Uns', 'Wi-Fi Faible, Smash Fort'
-  ];
-$$;
-
--- a small deterministic number from a text (same input, same number: the seed gives the same scores every time)
-create function pg_temp.seed_hash(p_key text) returns integer language sql immutable as $$
-  select ('x' || substr(md5(p_key), 1, 6))::bit(24)::integer;
-$$;
-
--- a plausible final score for the sport (a, b). Sets sports store the number of sets won.
-create function pg_temp.seed_score(p_sport text, p_key text) returns integer[] language plpgsql immutable as $$
-declare
-  h1 integer := pg_temp.seed_hash(p_key || 'a');
-  h2 integer := pg_temp.seed_hash(p_key || 'b');
-  a_wins boolean := pg_temp.seed_hash(p_key || 'w') % 2 = 0;
-begin
-  case p_sport
-    when 'football-5' then return array[h1 % 6, h2 % 6];                 -- draws happen
-    when 'handball'   then return array[18 + h1 % 14, 18 + h2 % 14];
-    when 'basketball-3x3' then                                          -- first to 21, never a draw
-      return case when a_wins then array[21, 7 + h2 % 13] else array[7 + h1 % 13, 21] end;
-    else                                                                -- sets (badminton, volleyball): 2-0 or 2-1
-      return case when a_wins then array[2, h1 % 2] else array[h2 % 2, 2] end;
-  end case;
-end;
-$$;
-
--- the sets of a match of a sets sport, as [[pointsA, pointsB], ...] (team A first): 2 sets to win, 2-0 or 2-1.
--- The winner takes a set with the target score (25, or 15 in the deciding set for volleyball; 21 for badminton).
-create function pg_temp.seed_sets(p_sport text, p_key text) returns jsonb language plpgsql immutable as $$
-declare
-  a_wins boolean := pg_temp.seed_hash(p_key || 'w') % 2 = 0;
-  three boolean := pg_temp.seed_hash(p_key || 'three') % 2 = 0;
-  lost_at integer := pg_temp.seed_hash(p_key || 'lost') % 2 + 1;   -- which of the first two sets the loser takes (3-set match)
-  n integer := case when three then 3 else 2 end;
-  i integer; target integer; low integer; sets jsonb := '[]'::jsonb; winner_takes boolean;
-begin
-  for i in 1 .. n loop
-    target := case when p_sport = 'volleyball' and i = 3 then 15 when p_sport = 'volleyball' then 25 else 21 end;
-    low := (target / 3) + pg_temp.seed_hash(p_key || 'p' || i) % (target / 2);   -- never reaches target - 1: no extra points
-    winner_takes := not (three and i = lost_at);
-    sets := sets || jsonb_build_array(case when winner_takes = a_wins then jsonb_build_array(target, low) else jsonb_build_array(low, target) end);
-  end loop;
-  return sets;
-end;
-$$;
-
--- tournament + fields + pools + teams (names reused), teams dealt into the pools in order, like the app does
-create function pg_temp.seed_tournament(
-  p_id uuid, p_index integer, p_owner uuid, p_slug text, p_name text, p_sport text, p_starts_at timestamptz,
-  p_venue text, p_capacity integer, p_status text, p_public boolean, p_description text, p_rules jsonb,
-  p_fields integer, p_pools integer, p_name_offset integer, p_accepted integer, p_pending integer, p_waitlisted integer
-) returns void language plpgsql as $$
-declare
-  n integer; total integer := p_accepted + p_pending + p_waitlisted; v_status text; v_team uuid; v_pool uuid;
-begin
-  insert into public.tournaments (id, slug, name, discipline_id, starts_at, venue, capacity, rules, format_description, status, is_public, created_by)
-  select p_id, p_slug, p_name, d.id, p_starts_at, p_venue, p_capacity, p_rules, p_description, p_status, p_public, p_owner
-  from public.disciplines d where d.slug = p_sport;
-  if not found then raise exception 'Sport % introuvable : exécutez d''abord seed_disciplines.sql', p_sport; end if;
-
-  for n in 1 .. p_fields loop
-    insert into public.fields (id, tournament_id, name)
-    values (('00000000-0000-0000-0000-0000000f' || lpad((p_index * 10 + n)::text, 4, '0'))::uuid, p_id, 'Terrain ' || n);
-  end loop;
-
-  for n in 1 .. p_pools loop
-    insert into public.pools (id, tournament_id, name, position)
-    values (('00000000-0000-0000-0000-0000000c' || lpad((p_index * 10 + n)::text, 4, '0'))::uuid, p_id, 'Poule ' || chr(64 + n), n);
-  end loop;
-
-  for n in 1 .. total loop
-    v_status := case when n <= p_accepted then 'accepted' when n <= p_accepted + p_pending then 'pending' else 'waitlisted' end;
-    v_team := ('00000000-0000-0000-0000-0000000e' || lpad((p_index * 100 + n)::text, 4, '0'))::uuid;
-    -- accepted teams of a tournament with pools are dealt one by one: team n goes to pool ((n-1) mod pools) + 1
-    v_pool := case when v_status = 'accepted' and p_pools > 0
-                   then ('00000000-0000-0000-0000-0000000c' || lpad((p_index * 10 + ((n - 1) % p_pools) + 1)::text, 4, '0'))::uuid end;
-    insert into public.teams (id, tournament_id, pool_id, pool_position, name, contact_email, status)
-    values (v_team, p_id, v_pool, case when v_pool is not null then (n - 1) / p_pools end,
-            (pg_temp.seed_names())[((p_name_offset + n - 1) % 16) + 1], 'equipe' || ((p_name_offset + n - 1) % 16 + 1) || '@demo.test', v_status);
-  end loop;
-end;
-$$;
-
--- round-robin inside every pool (circle method, same as the application), placed greedily on the fields:
--- a slot never has a field used twice nor a team playing twice. All matches start 'scheduled'.
-create function pg_temp.seed_schedule(p_id uuid, p_start timestamptz, p_duration integer, p_break integer) returns void language plpgsql as $$
-declare
-  pool record; ids uuid[]; m integer; r integer; i integer; rot uuid[]; fields uuid[]; slot integer := 0; used integer; busy uuid[]; q record; remaining integer;
-begin
-  truncate seed_queue;
-  for pool in select id, position from public.pools where tournament_id = p_id order by position loop
-    select array_agg(t.id order by t.pool_position, t.name) into ids from public.teams t where t.pool_id = pool.id and t.status = 'accepted';
-    if ids is null or cardinality(ids) < 2 then continue; end if;
-    if cardinality(ids) % 2 = 1 then ids := ids || null::uuid; end if;        -- a bye for an odd pool
-    m := cardinality(ids);
-    for r in 0 .. m - 2 loop
-      for i in 1 .. m / 2 loop
-        if ids[i] is not null and ids[m + 1 - i] is not null then
-          insert into seed_queue (pool_id, rnd, team_a, team_b) values (pool.id, r, ids[i], ids[m + 1 - i]);
-        end if;
-      end loop;
-      rot := ids[1:1] || ids[m:m] || ids[2:m - 1];                            -- keep the first, rotate the others
-      ids := rot;
-    end loop;
-  end loop;
-
-  select array_agg(f.id order by f.name) into fields from public.fields f where f.tournament_id = p_id;
-  loop
-    select count(*) into remaining from seed_queue where not placed;
-    exit when remaining = 0;
-    used := 0; busy := '{}';
-    for q in select * from seed_queue where not placed order by rnd, (select position from public.pools where id = pool_id), seq loop
-      exit when used >= cardinality(fields);
-      if q.team_a = any(busy) or q.team_b = any(busy) then continue; end if;
-      used := used + 1;
-      busy := busy || q.team_a || q.team_b;
-      insert into public.matches (tournament_id, pool_id, field_id, team_a, team_b, starts_at, ends_at, status)
-      values (p_id, q.pool_id, fields[used], q.team_a, q.team_b,
-              p_start + make_interval(mins => slot * (p_duration + p_break)),
-              p_start + make_interval(mins => slot * (p_duration + p_break) + p_duration), 'scheduled');
-      update seed_queue set placed = true where seq = q.seq;
-    end loop;
-    slot := slot + 1;
-  end loop;
-  truncate seed_queue;
-end;
-$$;
-
--- plays the tournament: 'all' = every match finished; 'live' = what is over is finished, what is under way is in progress,
--- the rest stays scheduled (relative to now()). Scores follow the sport.
-create function pg_temp.seed_play(p_id uuid, p_sport text, p_mode text) returns void language plpgsql as $$
-declare m record; s integer[]; v_status text; sets jsonb;
-begin
-  for m in select id, starts_at, ends_at from public.matches where tournament_id = p_id loop
-    v_status := case when p_mode = 'all' then 'done'
-                     when m.ends_at <= now() then 'done'
-                     when m.starts_at <= now() then 'in_progress'
-                     else 'scheduled' end;
-    s := pg_temp.seed_score(p_sport, m.id::text);
-    if v_status = 'done' and p_sport = 'volleyball' then
-      -- the points of each set are recorded; the sets won follow from them
-      sets := pg_temp.seed_sets(p_sport, m.id::text);
-      update public.matches set status = 'done', set_scores = sets,
-        score_a = (select count(*) from jsonb_array_elements(sets) e where (e ->> 0)::int > (e ->> 1)::int),
-        score_b = (select count(*) from jsonb_array_elements(sets) e where (e ->> 0)::int < (e ->> 1)::int)
-      where id = m.id;
-    elsif v_status = 'done' then
-      update public.matches set status = 'done', score_a = s[1], score_b = s[2] where id = m.id;
-    elsif v_status = 'in_progress' then
-      update public.matches set status = 'in_progress', score_a = s[1] / 2, score_b = s[2] / 2 where id = m.id;  -- partial score
-    end if;
-  end loop;
-end;
-$$;
-
--- plays the POOLS of a tournament with strict results (nobody ties on points, so the ranking is the same everywhere): in every pool
--- the team placed first beats the others, the second beats the third and the fourth... The margins follow the match id.
-create function pg_temp.seed_play_ranked(p_id uuid) returns void language plpgsql as $$
-declare m record; loser integer; margin integer;
-begin
-  for m in
-    select x.id, a.pool_position as pa, b.pool_position as pb from public.matches x
-      join public.teams a on a.id = x.team_a join public.teams b on b.id = x.team_b
-     where x.tournament_id = p_id and x.stage = 'pool'
-  loop
-    loser := pg_temp.seed_hash(m.id::text || 'g') % 3;
-    margin := 1 + pg_temp.seed_hash(m.id::text || 'm') % 3;
-    update public.matches set status = 'done', score_a = case when m.pa < m.pb then loser + margin else loser end,
-                                                 score_b = case when m.pa < m.pb then loser else loser + margin end where id = m.id;
-  end loop;
-end;
-$$;
-
--- the final phase of a 16-team tournament (4 pools of 4, 2 qualifiers per pool): a MAIN bracket (the 2 first of each pool) and a
--- CONSOLATION bracket (the 3rd and 4th of each pool), 8 teams each: quarter-finals, semi-finals, final. Planned like the application
--- does (teams from sources), then played: the teams are filled in from the pools' ranking, every match has a winner.
---   seeds of a bracket (rank r0 = 1 main, 3 consolation): 1..4 = r0 of pools A..D, 5..8 = r0+1 of pools A..D; bracket of 8 positions
---   1-8, 4-5, 2-7, 3-6; rounds follow each other (4 fields), the main bracket first.
-create function pg_temp.seed_bracket_played(p_id uuid, p_duration integer, p_break integer) returns void language plpgsql as $$
-declare
-  fields uuid[]; t0 timestamptz; step interval := make_interval(mins => p_duration + p_break); len interval := make_interval(mins => p_duration);
-  b integer; r0 integer; qf_at timestamptz; rk text := '{"k":"rank","tour":1,"pool":%s,"rank":%s}'; win text := '{"k":"winner","tour":2,"bracket":%s,"round":%s,"slot":%s}';
-  m record; tid_a uuid; tid_b uuid; hh integer; loser integer; margin integer; a_wins boolean; rnd integer;
-begin
-  select array_agg(f.id order by f.name) into fields from public.fields f where f.tournament_id = p_id;
-  select max(ends_at) + make_interval(mins => p_break) into t0 from public.matches where tournament_id = p_id;
-  for b in 1 .. 2 loop
-    r0 := case when b = 1 then 1 else 3 end;
-    qf_at := t0 + (b - 1) * step;
-    insert into public.matches (tournament_id, tour, stage, bracket, round_no, slot, field_id, source_a, source_b, starts_at, ends_at) values
-      (p_id, 2, 'knockout', b, 0, 0, fields[1], format(rk, 0, r0)::jsonb, format(rk, 3, r0 + 1)::jsonb, qf_at, qf_at + len),
-      (p_id, 2, 'knockout', b, 0, 1, fields[2], format(rk, 3, r0)::jsonb, format(rk, 0, r0 + 1)::jsonb, qf_at, qf_at + len),
-      (p_id, 2, 'knockout', b, 0, 2, fields[3], format(rk, 1, r0)::jsonb, format(rk, 2, r0 + 1)::jsonb, qf_at, qf_at + len),
-      (p_id, 2, 'knockout', b, 0, 3, fields[4], format(rk, 2, r0)::jsonb, format(rk, 1, r0 + 1)::jsonb, qf_at, qf_at + len);
-    insert into public.matches (tournament_id, tour, stage, bracket, round_no, slot, field_id, source_a, source_b, starts_at, ends_at) values
-      (p_id, 2, 'knockout', b, 1, 0, fields[(b - 1) * 2 + 1], format(win, b, 0, 0)::jsonb, format(win, b, 0, 1)::jsonb, t0 + 2 * step, t0 + 2 * step + len),
-      (p_id, 2, 'knockout', b, 1, 1, fields[(b - 1) * 2 + 2], format(win, b, 0, 2)::jsonb, format(win, b, 0, 3)::jsonb, t0 + 2 * step, t0 + 2 * step + len),
-      (p_id, 2, 'knockout', b, 2, 0, fields[b], format(win, b, 1, 0)::jsonb, format(win, b, 1, 1)::jsonb, t0 + 3 * step, t0 + 3 * step + len);
-  end loop;
-
-  -- play it round by round: fill in the teams from the sources, then a winner
-  for rnd in 0 .. 2 loop
-    for m in select id, source_a, source_b from public.matches where tournament_id = p_id and stage = 'knockout' and round_no = rnd order by bracket, slot loop
-      tid_a := case when m.source_a ->> 'k' = 'rank'
-        then (select t.id from public.teams t join public.pools p on p.id = t.pool_id where p.tournament_id = p_id and p.position = (m.source_a ->> 'pool')::int + 1 and t.pool_position = (m.source_a ->> 'rank')::int - 1)
-        else (select case when w.score_a > w.score_b then w.team_a else w.team_b end from public.matches w where w.tournament_id = p_id and w.stage = 'knockout'
-               and w.bracket = (m.source_a ->> 'bracket')::int and w.round_no = (m.source_a ->> 'round')::int and w.slot = (m.source_a ->> 'slot')::int) end;
-      tid_b := case when m.source_b ->> 'k' = 'rank'
-        then (select t.id from public.teams t join public.pools p on p.id = t.pool_id where p.tournament_id = p_id and p.position = (m.source_b ->> 'pool')::int + 1 and t.pool_position = (m.source_b ->> 'rank')::int - 1)
-        else (select case when w.score_a > w.score_b then w.team_a else w.team_b end from public.matches w where w.tournament_id = p_id and w.stage = 'knockout'
-               and w.bracket = (m.source_b ->> 'bracket')::int and w.round_no = (m.source_b ->> 'round')::int and w.slot = (m.source_b ->> 'slot')::int) end;
-      hh := pg_temp.seed_hash(m.id::text || 'ko');
-      loser := hh % 3; margin := 1 + (hh / 3) % 3; a_wins := (hh / 9) % 2 = 0;   -- no draw in a bracket
-      update public.matches set team_a = tid_a, team_b = tid_b, status = 'done',
-        score_a = case when a_wins then loser + margin else loser end, score_b = case when a_wins then loser else loser + margin end where id = m.id;
-    end loop;
-  end loop;
-end;
-$$;
-
--- the second round of "Le Tournoi du Pull Request": a direct-elimination bracket of 8 (quarter-finals) for 12 teams in 3 pools: the 2 first
--- of each pool (6 teams) + the 2 BEST 3rds. Planned from the start like the application does (migration 0025): teams unknown, each side
--- says where it comes from.
---   seeds: 1 = 1st of A, 2 = 1st of B, 3 = 1st of C, 4 = 2nd of A, 5 = 2nd of B, 6 = 2nd of C, 7 = best 3rd, 8 = 2nd best 3rd;
---   bracket positions 1-8, 4-5, 2-7, 3-6: quarter-finals 1st A v 2nd best 3rd, 2nd A v 2nd B, 1st B v best 3rd, 1st C v 2nd C;
---   semi-finals: winners of the 1st and 2nd quarter, of the 3rd and 4th; final.
--- The rounds follow each other after the last pool match (and its break), two fields.
-create function pg_temp.seed_bracket(p_id uuid, p_duration integer, p_break integer) returns void language plpgsql as $$
-declare
-  fields uuid[]; t0 timestamptz; step interval := make_interval(mins => p_duration + p_break); len interval := make_interval(mins => p_duration);
-  rk text := '{"k":"rank","tour":1,"pool":%s,"rank":%s}'; win text := '{"k":"winner","tour":2,"bracket":1,"round":%s,"slot":%s}';
-  best text := '{"k":"best","tour":1,"rank":3,"nth":%s}';
-begin
-  select array_agg(f.id order by f.name) into fields from public.fields f where f.tournament_id = p_id;
-  select max(ends_at) + make_interval(mins => p_break) into t0 from public.matches where tournament_id = p_id;
-  -- quarter-finals (4 matches, 2 fields: two slots)
-  insert into public.matches (tournament_id, tour, stage, bracket, round_no, slot, field_id, source_a, source_b, starts_at, ends_at) values
-    (p_id, 2, 'knockout', 1, 0, 0, fields[1], format(rk, 0, 1)::jsonb, format(best, 2)::jsonb, t0, t0 + len),
-    (p_id, 2, 'knockout', 1, 0, 1, fields[2], format(rk, 0, 2)::jsonb, format(rk, 1, 2)::jsonb, t0, t0 + len),
-    (p_id, 2, 'knockout', 1, 0, 2, fields[1], format(rk, 1, 1)::jsonb, format(best, 1)::jsonb, t0 + step, t0 + step + len),
-    (p_id, 2, 'knockout', 1, 0, 3, fields[2], format(rk, 2, 1)::jsonb, format(rk, 2, 2)::jsonb, t0 + step, t0 + step + len);
-  -- semi-finals
-  insert into public.matches (tournament_id, tour, stage, bracket, round_no, slot, field_id, source_a, source_b, starts_at, ends_at) values
-    (p_id, 2, 'knockout', 1, 1, 0, fields[1], format(win, 0, 0)::jsonb, format(win, 0, 1)::jsonb, t0 + 2 * step, t0 + 2 * step + len),
-    (p_id, 2, 'knockout', 1, 1, 1, fields[2], format(win, 0, 2)::jsonb, format(win, 0, 3)::jsonb, t0 + 2 * step, t0 + 2 * step + len);
-  -- final
-  insert into public.matches (tournament_id, tour, stage, bracket, round_no, slot, field_id, source_a, source_b, starts_at, ends_at) values
-    (p_id, 2, 'knockout', 1, 2, 0, fields[1], format(win, 1, 0)::jsonb, format(win, 1, 1)::jsonb, t0 + 3 * step, t0 + 3 * step + len);
-end;
-$$;
-
--- the AI's three proposals for that tournament, the first one chosen (what the organizer would have done on the "AI format" tab).
--- Stored the way the application stores a validated result; the chosen proposal is also merged into the tournament rules (see below).
-create function pg_temp.seed_ai_choice(p_id uuid, p_owner uuid) returns void language plpgsql as $$
-begin
-  insert into public.format_proposal_requests (tournament_id, requested_by, status, chosen_index, result)
-  values (p_id, p_owner, 'done', 0, $json$
-  {
-    "interpreted": {
-      "rules": {"pool_count": 3, "match_duration_minutes": 15, "break_minutes": 5, "scoring": {"points_to_win": 21},
-                "rounds": {"count": 2, "list": [{"type": "pools"}, {"type": "knockout", "brackets": 1, "size": 8}]}},
-      "notes": ["3 poules puis une élimination directe : 2 tours", "L'élimination directe s'adapte au nombre d'équipes : 12 équipes, un tableau de 8 (quarts de finale)."]
-    },
-    "interpreted_violations": [],
-    "accepted": [
-      {"title": "3 poules puis quarts de finale",
-       "summary": "3 poules de 4 équipes, puis un tableau de 8 équipes en quarts de finale : les 2 premiers de chaque poule et les 2 meilleurs troisièmes.",
-       "wish_fit": "full", "deviations": [], "adjustments": [],
-       "overrides": {"pool_count": 3, "match_duration_minutes": 15, "break_minutes": 5, "scoring": {"points_to_win": 21},
-                     "rounds": {"count": 2, "list": [{"type": "pools"}, {"type": "knockout", "brackets": 1, "size": 8}]}},
-       "feasibility": {"teams": 12, "poolSizes": [4, 4, 4], "matchCount": 25, "totalMinutes": 260, "budgetMinutes": null, "overrunMinutes": 0}},
-      {"title": "4 poules de 3 puis demi-finales",
-       "summary": "4 poules de 3 équipes, puis le premier de chaque poule joue des demi-finales (tableau de 4) et une finale.",
-       "wish_fit": "alternative", "deviations": ["4 poules de 3 au lieu de 3 poules de 4 : seuls les premiers de poule se qualifient."], "adjustments": [],
-       "overrides": {"pool_count": 4, "match_duration_minutes": 15, "break_minutes": 5, "scoring": {"points_to_win": 21},
-                     "rounds": {"count": 2, "list": [{"type": "pools"}, {"type": "knockout", "brackets": 1, "size": 4}]}},
-       "feasibility": {"teams": 12, "poolSizes": [3, 3, 3, 3], "matchCount": 15, "totalMinutes": 160, "budgetMinutes": null, "overrunMinutes": 0}},
-      {"title": "3 poules seulement",
-       "summary": "3 poules de 4 équipes, tout le monde rencontre tout le monde, sans phase finale.",
-       "wish_fit": "alternative", "deviations": ["Pas d'élimination directe : un seul tour de poules."], "adjustments": [],
-       "overrides": {"pool_count": 3, "match_duration_minutes": 15, "break_minutes": 5, "scoring": {"points_to_win": 21}, "rounds": {"count": 1, "list": []}},
-       "feasibility": {"teams": 12, "poolSizes": [4, 4, 4], "matchCount": 18, "totalMinutes": 175, "budgetMinutes": null, "overrunMinutes": 0}}
-    ],
-    "rejected_count": 0, "duplicates": 0, "interpretation_omitted": false
-  }
-  $json$::jsonb);
-end;
-$$;
-
--- ---------------------------------------------------------------------------------------------
--- the seed
--- ---------------------------------------------------------------------------------------------
 do $$
 declare
-  c_owner_email constant text := 'organizer@demo.test';   -- <<< the owner of the 4 tournaments
+  c_owner constant uuid := '7ad43a69-302b-4dd2-af68-380ce4d44a49';
   v_owner uuid;
-  v_now timestamptz := now();
-  -- 127 min ago = 6 slots of 20 min + 7 min: right now a match is 7 minutes in (so one is IN PROGRESS), earlier ones are finished
-  v_run_start timestamptz := date_trunc('minute', now()) - interval '127 minutes';
+  v_day timestamptz := date_trunc('day', now());
+  v_b1 timestamptz := v_day + make_interval(days => -45, hours => 9);
+  v_b2 timestamptz := v_day + make_interval(days => -30, hours => 9);
+  v_b3 timestamptz := v_day + make_interval(days => -20, hours => 9);
+  v_b4 timestamptz := date_trunc('minute', now()) - make_interval(mins => 127);
+  v_b5 timestamptz := date_trunc('minute', now()) - make_interval(mins => 127);
+  v_b6 timestamptz := date_trunc('minute', now()) - make_interval(mins => 217);
+  v_b7 timestamptz := v_day + make_interval(days => 14, hours => 9);
+  v_b8 timestamptz := v_day + make_interval(days => 21, hours => 9);
+  v_b9 timestamptz := v_day + make_interval(days => 30, hours => 10);
 begin
-  select u.id into v_owner from auth.users u where lower(u.email) = lower(c_owner_email);
+  select p.id into v_owner from public.profiles p where p.id = c_owner;
   if v_owner is null then
-    raise exception 'Compte % introuvable : créez-le d''abord (page d''inscription du site), puis relancez ce fichier.', c_owner_email;
-  end if;
-  if not exists (select 1 from public.profiles p where p.id = v_owner) then
-    raise exception 'Le compte % n''a pas de profil : connectez-vous une fois sur le site, puis relancez ce fichier.', c_owner_email;
+    raise exception 'Le compte propriétaire % est introuvable (aucun profil) : créez-le d''abord, puis relancez ce fichier.', c_owner;
   end if;
 
   delete from public.tournaments where id in (
-    '00000000-0000-0000-0000-00000000b101', '00000000-0000-0000-0000-00000000b102',
-    '00000000-0000-0000-0000-00000000b103', '00000000-0000-0000-0000-00000000b104', '00000000-0000-0000-0000-00000000b105');
+    '00000000-0000-0000-0000-00000000b101', '00000000-0000-0000-0000-00000000b102', '00000000-0000-0000-0000-00000000b103',
+    '00000000-0000-0000-0000-00000000b104', '00000000-0000-0000-0000-00000000b105',
+    '00000000-0000-0000-0000-00000000b201',
+    '00000000-0000-0000-0000-00000000b202',
+    '00000000-0000-0000-0000-00000000b203',
+    '00000000-0000-0000-0000-00000000b204',
+    '00000000-0000-0000-0000-00000000b205',
+    '00000000-0000-0000-0000-00000000b206',
+    '00000000-0000-0000-0000-00000000b207',
+    '00000000-0000-0000-0000-00000000b208',
+    '00000000-0000-0000-0000-00000000b209');
 
-  -- 1. FINISHED: football à 5, 16 teams, 4 pools of 4, 4 fields, 20 min + 10 min break, played 6 weeks ago.
-  --    2 rounds: the pools, then a final phase: main bracket (2 first of each pool) and consolation bracket (the others), all played.
-  perform pg_temp.seed_tournament('00000000-0000-0000-0000-00000000b101', 1, v_owner, 'coupe-du-compilateur', 'Coupe du Compilateur',
-    'football-5', date_trunc('day', v_now) - interval '45 days' + interval '9 hours', 'Five du Campus', 16, 'done', true,
-    '16 équipes en 4 poules de 4, tous contre tous, matchs de 20 minutes, 3 points la victoire et 1 le nul, puis une phase finale : 2 tours, 1 tour de poules et 1 tour d''élimination directe avec les 2 premiers de chaque poule en tableau principal et une consolante pour les autres équipes.',
-    '{"pool_count": 4, "format": "round_robin", "break_minutes": 10,
-      "rounds": {"count": 2, "list": [{"type": "pools"}, {"type": "knockout", "brackets": 2, "size": 8}]}}'::jsonb, 4, 4, 0, 16, 0, 0);
-  perform pg_temp.seed_schedule('00000000-0000-0000-0000-00000000b101', date_trunc('day', v_now) - interval '45 days' + interval '9 hours', 20, 10);
-  perform pg_temp.seed_play_ranked('00000000-0000-0000-0000-00000000b101');
-  perform pg_temp.seed_bracket_played('00000000-0000-0000-0000-00000000b101', 20, 10);
+  -- 1. Volley des Développeurs (volleyball, terminé, 1 tour)
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, venue, capacity, rules, format_description, status, is_public, created_by)
+  select '00000000-0000-0000-0000-00000000b201', 'volley-des-developpeurs', 'Volley des Développeurs', d.id, v_b1 + make_interval(mins => 0), 'Gymnase du Sprint', 8, $j${"pool_count":2,"format":"round_robin","break_minutes":10,"match_duration_minutes":30,"rounds":{"count":1,"list":[{"type":"pools"}]}}$j$::jsonb, '8 équipes en 2 poules de 4, tous contre tous, 2 sets gagnants à 25 points (15 au set décisif). Un seul tour : le classement des poules fait foi.', 'done', true, v_owner
+  from public.disciplines d where d.slug = 'volleyball';
+  insert into public.fields (id, tournament_id, name) values
+    ('6ebd04fc-ada3-238d-98bb-2979eed02265', '00000000-0000-0000-0000-00000000b201', 'Terrain 1'),
+    ('f4dfec38-da7f-4575-87c5-f13a96fc4938', '00000000-0000-0000-0000-00000000b201', 'Terrain 2');
+  insert into public.pools (id, tournament_id, name, position, tour) values
+    ('5a254eea-f835-f083-3257-02535ceae628', '00000000-0000-0000-0000-00000000b201', 'Poule A', 1, 1),
+    ('a40f9d9b-d784-57e8-dbba-720b9c4fd9d4', '00000000-0000-0000-0000-00000000b201', 'Poule B', 2, 1);
+  insert into public.teams (id, tournament_id, pool_id, pool_position, name, contact_email, status) values
+    ('52d57d24-6b68-44bd-31e9-7b49dadfc51d', '00000000-0000-0000-0000-00000000b201', '5a254eea-f835-f083-3257-02535ceae628', 0, 'Les Libéros Linux', 'equipe4@demo.test', 'accepted'),
+    ('a782e268-23eb-c8a2-c33d-adcaa5759516', '00000000-0000-0000-0000-00000000b201', 'a40f9d9b-d784-57e8-dbba-720b9c4fd9d4', 0, 'Attaque DDoS', 'equipe5@demo.test', 'accepted'),
+    ('84ed62dd-c955-30c8-896e-719328e59921', '00000000-0000-0000-0000-00000000b201', '5a254eea-f835-f083-3257-02535ceae628', 1, 'Git Push --Force', 'equipe6@demo.test', 'accepted'),
+    ('0690e6bc-495a-b7c8-7ebb-7378388b189f', '00000000-0000-0000-0000-00000000b201', 'a40f9d9b-d784-57e8-dbba-720b9c4fd9d4', 1, 'Les 404 Introuvables', 'equipe7@demo.test', 'accepted'),
+    ('d187e93f-a2e6-0612-07fd-00fe4c0efc5e', '00000000-0000-0000-0000-00000000b201', '5a254eea-f835-f083-3257-02535ceae628', 2, 'Les Débogueurs Anonymes', 'equipe8@demo.test', 'accepted'),
+    ('04bf2ed1-8aa8-e20f-07c5-36ca12a0e17b', '00000000-0000-0000-0000-00000000b201', 'a40f9d9b-d784-57e8-dbba-720b9c4fd9d4', 2, 'Ctrl+Alt+Smash', 'equipe9@demo.test', 'accepted'),
+    ('ba6d0438-38ea-6665-1484-ad7530c64255', '00000000-0000-0000-0000-00000000b201', '5a254eea-f835-f083-3257-02535ceae628', 3, 'Les Pare-Feu Percés', 'equipe10@demo.test', 'accepted'),
+    ('30a33a81-c7ad-58f4-d1ad-2639cfe61235', '00000000-0000-0000-0000-00000000b201', 'a40f9d9b-d784-57e8-dbba-720b9c4fd9d4', 3, 'Les Smash-Cookies', 'equipe11@demo.test', 'accepted');
+  insert into public.matches (id, tournament_id, pool_id, field_id, team_a, team_b, starts_at, ends_at, status, score_a, score_b, set_scores, finished_at, tour, stage, bracket, round_no, slot, source_a, source_b) values
+    ('9b1de5bd-1eae-e006-430d-abf3fbeff6eb', '00000000-0000-0000-0000-00000000b201', '5a254eea-f835-f083-3257-02535ceae628', '6ebd04fc-ada3-238d-98bb-2979eed02265', '52d57d24-6b68-44bd-31e9-7b49dadfc51d', 'ba6d0438-38ea-6665-1484-ad7530c64255', v_b1 + make_interval(mins => 0), v_b1 + make_interval(mins => 30), 'done', 2, 1, $j$[[13,25],[25,15],[15,6]]$j$::jsonb, v_b1 + make_interval(mins => 30), 1, 'pool', null, null, null, null, null),
+    ('ed39a701-51ed-8b1d-c39d-af0f97f21b28', '00000000-0000-0000-0000-00000000b201', '5a254eea-f835-f083-3257-02535ceae628', 'f4dfec38-da7f-4575-87c5-f13a96fc4938', '84ed62dd-c955-30c8-896e-719328e59921', 'd187e93f-a2e6-0612-07fd-00fe4c0efc5e', v_b1 + make_interval(mins => 0), v_b1 + make_interval(mins => 30), 'done', 2, 0, $j$[[25,19],[25,19]]$j$::jsonb, v_b1 + make_interval(mins => 30), 1, 'pool', null, null, null, null, null),
+    ('e0053709-bc01-9c8d-67fe-e21053068324', '00000000-0000-0000-0000-00000000b201', 'a40f9d9b-d784-57e8-dbba-720b9c4fd9d4', '6ebd04fc-ada3-238d-98bb-2979eed02265', 'a782e268-23eb-c8a2-c33d-adcaa5759516', '30a33a81-c7ad-58f4-d1ad-2639cfe61235', v_b1 + make_interval(mins => 40), v_b1 + make_interval(mins => 70), 'done', 2, 1, $j$[[14,25],[25,8],[15,11]]$j$::jsonb, v_b1 + make_interval(mins => 70), 1, 'pool', null, null, null, null, null),
+    ('b0a4034e-dedb-d7da-97e6-bc19aaf720d4', '00000000-0000-0000-0000-00000000b201', 'a40f9d9b-d784-57e8-dbba-720b9c4fd9d4', 'f4dfec38-da7f-4575-87c5-f13a96fc4938', '0690e6bc-495a-b7c8-7ebb-7378388b189f', '04bf2ed1-8aa8-e20f-07c5-36ca12a0e17b', v_b1 + make_interval(mins => 40), v_b1 + make_interval(mins => 70), 'done', 2, 1, $j$[[25,18],[14,25],[15,11]]$j$::jsonb, v_b1 + make_interval(mins => 70), 1, 'pool', null, null, null, null, null),
+    ('7d7ec669-de47-3ea3-b4b2-5055cbc5e546', '00000000-0000-0000-0000-00000000b201', '5a254eea-f835-f083-3257-02535ceae628', '6ebd04fc-ada3-238d-98bb-2979eed02265', '52d57d24-6b68-44bd-31e9-7b49dadfc51d', 'd187e93f-a2e6-0612-07fd-00fe4c0efc5e', v_b1 + make_interval(mins => 80), v_b1 + make_interval(mins => 110), 'done', 2, 0, $j$[[25,19],[25,8]]$j$::jsonb, v_b1 + make_interval(mins => 110), 1, 'pool', null, null, null, null, null),
+    ('7e09c77b-9a68-a355-04f9-cf861f6587d1', '00000000-0000-0000-0000-00000000b201', '5a254eea-f835-f083-3257-02535ceae628', 'f4dfec38-da7f-4575-87c5-f13a96fc4938', 'ba6d0438-38ea-6665-1484-ad7530c64255', '84ed62dd-c955-30c8-896e-719328e59921', v_b1 + make_interval(mins => 80), v_b1 + make_interval(mins => 110), 'done', 1, 2, $j$[[25,14],[19,25],[5,15]]$j$::jsonb, v_b1 + make_interval(mins => 110), 1, 'pool', null, null, null, null, null),
+    ('6715218c-7254-383f-bca9-a471a199304f', '00000000-0000-0000-0000-00000000b201', 'a40f9d9b-d784-57e8-dbba-720b9c4fd9d4', '6ebd04fc-ada3-238d-98bb-2979eed02265', 'a782e268-23eb-c8a2-c33d-adcaa5759516', '04bf2ed1-8aa8-e20f-07c5-36ca12a0e17b', v_b1 + make_interval(mins => 120), v_b1 + make_interval(mins => 150), 'done', 2, 0, $j$[[25,10],[25,10]]$j$::jsonb, v_b1 + make_interval(mins => 150), 1, 'pool', null, null, null, null, null),
+    ('69f3a601-7ac0-4385-6db7-1f53050092ff', '00000000-0000-0000-0000-00000000b201', 'a40f9d9b-d784-57e8-dbba-720b9c4fd9d4', 'f4dfec38-da7f-4575-87c5-f13a96fc4938', '30a33a81-c7ad-58f4-d1ad-2639cfe61235', '0690e6bc-495a-b7c8-7ebb-7378388b189f', v_b1 + make_interval(mins => 120), v_b1 + make_interval(mins => 150), 'done', 1, 2, $j$[[13,25],[25,19],[5,15]]$j$::jsonb, v_b1 + make_interval(mins => 150), 1, 'pool', null, null, null, null, null),
+    ('69e4202a-02bf-9d9b-fd2f-ca829d39075a', '00000000-0000-0000-0000-00000000b201', '5a254eea-f835-f083-3257-02535ceae628', '6ebd04fc-ada3-238d-98bb-2979eed02265', '52d57d24-6b68-44bd-31e9-7b49dadfc51d', '84ed62dd-c955-30c8-896e-719328e59921', v_b1 + make_interval(mins => 160), v_b1 + make_interval(mins => 190), 'done', 2, 0, $j$[[25,12],[25,11]]$j$::jsonb, v_b1 + make_interval(mins => 190), 1, 'pool', null, null, null, null, null),
+    ('9ffc4e59-76f4-31ec-72f2-ae518f227076', '00000000-0000-0000-0000-00000000b201', '5a254eea-f835-f083-3257-02535ceae628', 'f4dfec38-da7f-4575-87c5-f13a96fc4938', 'd187e93f-a2e6-0612-07fd-00fe4c0efc5e', 'ba6d0438-38ea-6665-1484-ad7530c64255', v_b1 + make_interval(mins => 160), v_b1 + make_interval(mins => 190), 'done', 2, 0, $j$[[25,14],[25,11]]$j$::jsonb, v_b1 + make_interval(mins => 190), 1, 'pool', null, null, null, null, null),
+    ('3c0c6100-57b4-4cff-e12b-9c35d7c3ab6f', '00000000-0000-0000-0000-00000000b201', 'a40f9d9b-d784-57e8-dbba-720b9c4fd9d4', '6ebd04fc-ada3-238d-98bb-2979eed02265', 'a782e268-23eb-c8a2-c33d-adcaa5759516', '0690e6bc-495a-b7c8-7ebb-7378388b189f', v_b1 + make_interval(mins => 200), v_b1 + make_interval(mins => 230), 'done', 2, 1, $j$[[15,25],[25,13],[15,7]]$j$::jsonb, v_b1 + make_interval(mins => 230), 1, 'pool', null, null, null, null, null),
+    ('8cc9a455-cb26-b14e-834a-e7c4745e0cfd', '00000000-0000-0000-0000-00000000b201', 'a40f9d9b-d784-57e8-dbba-720b9c4fd9d4', 'f4dfec38-da7f-4575-87c5-f13a96fc4938', '04bf2ed1-8aa8-e20f-07c5-36ca12a0e17b', '30a33a81-c7ad-58f4-d1ad-2639cfe61235', v_b1 + make_interval(mins => 200), v_b1 + make_interval(mins => 230), 'done', 2, 0, $j$[[25,16],[25,13]]$j$::jsonb, v_b1 + make_interval(mins => 230), 1, 'pool', null, null, null, null, null);
+  insert into public.format_proposal_requests (tournament_id, requested_by, status, chosen_index, result) values ('00000000-0000-0000-0000-00000000b201', v_owner, 'done', 0, $j${"interpreted":{"rules":{"pool_count":2,"break_minutes":10,"match_duration_minutes":30,"rounds":{"count":1,"list":[{"type":"pools"}]}},"notes":["1 tour demandé dans la description"]},"interpreted_violations":[],"accepted":[{"title":"2 poules de 4","summary":"8 équipes en 2 poules de 4, tous contre tous, 2 sets gagnants à 25 points (15 au set décisif). Un seul tour : le classement des poules fait foi.","wish_fit":"full","deviations":[],"adjustments":[],"overrides":{"pool_count":2,"break_minutes":10,"match_duration_minutes":30,"rounds":{"count":1,"list":[{"type":"pools"}]}},"feasibility":{"teams":8,"poolSizes":[4,4],"matchCount":12,"totalMinutes":230,"budgetMinutes":null,"overrunMinutes":0}},{"title":"1 poule unique","summary":"Une seule poule de 8 équipes, tout le monde rencontre tout le monde.","wish_fit":"alternative","deviations":["Une poule au lieu de 2 : beaucoup plus de matchs."],"adjustments":[],"overrides":{"pool_count":1,"break_minutes":10,"match_duration_minutes":30,"rounds":{"count":1,"list":[{"type":"pools"}]}},"feasibility":{"teams":8,"poolSizes":[8],"matchCount":28,"totalMinutes":550,"budgetMinutes":null,"overrunMinutes":0}},{"title":"2 poules de 4 (matchs plus courts)","summary":"Même format, matchs un peu plus courts pour gagner du temps.","wish_fit":"alternative","deviations":["Matchs de 25 minutes au lieu de 30."],"adjustments":[],"overrides":{"pool_count":2,"break_minutes":10,"match_duration_minutes":25,"rounds":{"count":1,"list":[{"type":"pools"}]}},"feasibility":{"teams":8,"poolSizes":[4,4],"matchCount":12,"totalMinutes":200,"budgetMinutes":null,"overrunMinutes":0}}],"rejected_count":0,"duplicates":0,"interpretation_omitted":false}$j$::jsonb);
 
-  -- 2. RUNNING: basket 3x3, 12 teams, 3 pools of 4, 2 fields, 15 min + 5 min break, started 2 hours ago.
-  --    2 rounds: the pools, then a bracket for the 2 first of each pool, planned from the start (teams to be determined).
-  --    The first AI proposal is the chosen format: its settings are in the tournament rules, as after "Choisir ce format".
-  perform pg_temp.seed_tournament('00000000-0000-0000-0000-00000000b102', 2, v_owner, 'tournoi-du-pull-request', 'Le Tournoi du Pull Request',
-    'basketball-3x3', v_run_start, 'Playground du Serveur', 12, 'running', true,
-    '3 poules de 4 équipes en tournoi toutes rondes puis une élimination directe : 2 tours, 1 tour de poules et 1 tour d''élimination directe. Le tableau s''adapte au nombre d''équipes : 8 équipes en quarts de finale (les 2 premiers de chaque poule et les 2 meilleurs troisièmes). Matchs de 15 minutes ou 21 points, 2 terrains, 5 minutes de pause entre les matchs.',
-    '{"pool_count": 3, "format": "round_robin", "break_minutes": 5, "match_duration_minutes": 15, "scoring": {"points_to_win": 21},
-      "rounds": {"count": 2, "list": [{"type": "pools"}, {"type": "knockout", "brackets": 1, "size": 8}]}}'::jsonb, 2, 3, 4, 12, 0, 0);
-  perform pg_temp.seed_schedule('00000000-0000-0000-0000-00000000b102', v_run_start, 15, 5);
-  perform pg_temp.seed_play('00000000-0000-0000-0000-00000000b102', 'basketball-3x3', 'live');
-  perform pg_temp.seed_bracket('00000000-0000-0000-0000-00000000b102', 15, 5);
-  perform pg_temp.seed_ai_choice('00000000-0000-0000-0000-00000000b102', v_owner);
+  -- 2. Basket Merge Master (basketball-3x3, terminé, 2 tours)
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, venue, capacity, rules, format_description, status, is_public, created_by)
+  select '00000000-0000-0000-0000-00000000b202', 'basket-merge-master', 'Basket Merge Master', d.id, v_b2 + make_interval(mins => 0), 'Playground du Serveur', 16, $j${"pool_count":4,"format":"round_robin","break_minutes":5,"match_duration_minutes":15,"rounds":{"count":2,"list":[{"type":"pools","qualifiers":2},{"type":"knockout","brackets":1,"size":8}]},"scoring":{"points_to_win":21}}$j$::jsonb, '16 équipes en 4 poules de 4, matchs de 15 minutes ou 21 points. 2 tours : un tour de poules, puis une élimination directe avec les 2 premiers de chaque poule (quarts, demis, finale).', 'done', true, v_owner
+  from public.disciplines d where d.slug = 'basketball-3x3';
+  insert into public.fields (id, tournament_id, name) values
+    ('5805974c-2319-2123-56ed-c8c5518affd9', '00000000-0000-0000-0000-00000000b202', 'Terrain 1'),
+    ('cec0439c-30a0-d74e-78ca-44da643ae4e6', '00000000-0000-0000-0000-00000000b202', 'Terrain 2'),
+    ('b2f20b87-c94c-8cee-41ab-34e783fcd29b', '00000000-0000-0000-0000-00000000b202', 'Terrain 3'),
+    ('9aa91a16-1441-de81-7b8e-c125010d8688', '00000000-0000-0000-0000-00000000b202', 'Terrain 4');
+  insert into public.pools (id, tournament_id, name, position, tour) values
+    ('cebc23d4-4f0d-5c00-788c-440bbda14723', '00000000-0000-0000-0000-00000000b202', 'Poule A', 1, 1),
+    ('009181f6-0bbd-f636-750c-2da3dd2a1c34', '00000000-0000-0000-0000-00000000b202', 'Poule B', 2, 1),
+    ('f1eacd2b-54e0-1d11-1fc4-755ace2c221a', '00000000-0000-0000-0000-00000000b202', 'Poule C', 3, 1),
+    ('e642d9e4-afbc-e1a3-f76b-ace2eb6d9526', '00000000-0000-0000-0000-00000000b202', 'Poule D', 4, 1);
+  insert into public.teams (id, tournament_id, pool_id, pool_position, name, contact_email, status) values
+    ('2073d404-5a30-c8c0-5852-8c8bce834aed', '00000000-0000-0000-0000-00000000b202', 'cebc23d4-4f0d-5c00-788c-440bbda14723', 0, 'Les 404 Introuvables', 'equipe7@demo.test', 'accepted'),
+    ('feee637d-a37e-d88b-b4af-21e24da51576', '00000000-0000-0000-0000-00000000b202', '009181f6-0bbd-f636-750c-2da3dd2a1c34', 0, 'Les Débogueurs Anonymes', 'equipe8@demo.test', 'accepted'),
+    ('b509d1c9-1f17-5ffd-cda5-2055e49b5042', '00000000-0000-0000-0000-00000000b202', 'f1eacd2b-54e0-1d11-1fc4-755ace2c221a', 0, 'Ctrl+Alt+Smash', 'equipe9@demo.test', 'accepted'),
+    ('61f0390e-c8d8-83ad-f3d7-943cd7d09850', '00000000-0000-0000-0000-00000000b202', 'e642d9e4-afbc-e1a3-f76b-ace2eb6d9526', 0, 'Les Pare-Feu Percés', 'equipe10@demo.test', 'accepted'),
+    ('6d90612b-752d-6ab7-da21-90de7018a3a5', '00000000-0000-0000-0000-00000000b202', 'cebc23d4-4f0d-5c00-788c-440bbda14723', 1, 'Les Smash-Cookies', 'equipe11@demo.test', 'accepted'),
+    ('7ca4cb4f-5976-fc89-66c7-2e182f38a88a', '00000000-0000-0000-0000-00000000b202', '009181f6-0bbd-f636-750c-2da3dd2a1c34', 1, 'Les Mots de Passe 123456', 'equipe12@demo.test', 'accepted'),
+    ('6a8e2c93-2503-ab94-89dd-4a0fa5451eb4', '00000000-0000-0000-0000-00000000b202', 'f1eacd2b-54e0-1d11-1fc4-755ace2c221a', 1, 'Les Lag Spikes', 'equipe13@demo.test', 'accepted'),
+    ('08e4809b-c356-c56e-a565-d3281ccfb62e', '00000000-0000-0000-0000-00000000b202', 'e642d9e4-afbc-e1a3-f76b-ace2eb6d9526', 1, 'Le Cloud Hybride', 'equipe14@demo.test', 'accepted'),
+    ('b0a84813-6768-373e-df14-7c9e8db9ef41', '00000000-0000-0000-0000-00000000b202', 'cebc23d4-4f0d-5c00-788c-440bbda14723', 2, 'Les Zéros et les Uns', 'equipe15@demo.test', 'accepted'),
+    ('3030edf8-a59f-f0f6-de8b-6dbfcecd9c61', '00000000-0000-0000-0000-00000000b202', '009181f6-0bbd-f636-750c-2da3dd2a1c34', 2, 'Wi-Fi Faible, Smash Fort', 'equipe16@demo.test', 'accepted'),
+    ('d2167c25-ada1-845c-3e2c-7475e379a76b', '00000000-0000-0000-0000-00000000b202', 'f1eacd2b-54e0-1d11-1fc4-755ace2c221a', 2, 'Les Block-Chaînes', 'equipe1@demo.test', 'accepted'),
+    ('dd1da2a1-911b-e3ca-9a56-2d5bbdd59dd6', '00000000-0000-0000-0000-00000000b202', 'e642d9e4-afbc-e1a3-f76b-ace2eb6d9526', 2, 'Ace as a Service', 'equipe2@demo.test', 'accepted'),
+    ('b278ec3a-d598-8af5-926c-e566c0086834', '00000000-0000-0000-0000-00000000b202', 'cebc23d4-4f0d-5c00-788c-440bbda14723', 3, 'Les Passeurs de Paquets', 'equipe3@demo.test', 'accepted'),
+    ('148e626a-5947-9ad2-219b-170932d2676c', '00000000-0000-0000-0000-00000000b202', '009181f6-0bbd-f636-750c-2da3dd2a1c34', 3, 'Les Libéros Linux', 'equipe4@demo.test', 'accepted'),
+    ('1f8b17e3-70bb-c61b-1409-fed02307d07d', '00000000-0000-0000-0000-00000000b202', 'f1eacd2b-54e0-1d11-1fc4-755ace2c221a', 3, 'Attaque DDoS', 'equipe5@demo.test', 'accepted'),
+    ('49b25275-b2ef-532e-0df3-a2a407138dd2', '00000000-0000-0000-0000-00000000b202', 'e642d9e4-afbc-e1a3-f76b-ace2eb6d9526', 3, 'Git Push --Force', 'equipe6@demo.test', 'accepted');
+  insert into public.matches (id, tournament_id, pool_id, field_id, team_a, team_b, starts_at, ends_at, status, score_a, score_b, set_scores, finished_at, tour, stage, bracket, round_no, slot, source_a, source_b) values
+    ('9ec1e227-1f24-c7af-aa3a-8ca93b5dce9f', '00000000-0000-0000-0000-00000000b202', 'cebc23d4-4f0d-5c00-788c-440bbda14723', '5805974c-2319-2123-56ed-c8c5518affd9', '2073d404-5a30-c8c0-5852-8c8bce834aed', 'b278ec3a-d598-8af5-926c-e566c0086834', v_b2 + make_interval(mins => 0), v_b2 + make_interval(mins => 15), 'done', 21, 16, null, v_b2 + make_interval(mins => 15), 1, 'pool', null, null, null, null, null),
+    ('725e9dca-6756-2a3d-d0a7-db57253a8b56', '00000000-0000-0000-0000-00000000b202', 'cebc23d4-4f0d-5c00-788c-440bbda14723', 'cec0439c-30a0-d74e-78ca-44da643ae4e6', '6d90612b-752d-6ab7-da21-90de7018a3a5', 'b0a84813-6768-373e-df14-7c9e8db9ef41', v_b2 + make_interval(mins => 0), v_b2 + make_interval(mins => 15), 'done', 21, 14, null, v_b2 + make_interval(mins => 15), 1, 'pool', null, null, null, null, null),
+    ('7164caa1-d761-50ae-3862-847100fb42aa', '00000000-0000-0000-0000-00000000b202', '009181f6-0bbd-f636-750c-2da3dd2a1c34', 'b2f20b87-c94c-8cee-41ab-34e783fcd29b', 'feee637d-a37e-d88b-b4af-21e24da51576', '148e626a-5947-9ad2-219b-170932d2676c', v_b2 + make_interval(mins => 0), v_b2 + make_interval(mins => 15), 'done', 21, 10, null, v_b2 + make_interval(mins => 15), 1, 'pool', null, null, null, null, null),
+    ('cae9e431-705e-4103-d1fc-a8b975be5cd0', '00000000-0000-0000-0000-00000000b202', '009181f6-0bbd-f636-750c-2da3dd2a1c34', '9aa91a16-1441-de81-7b8e-c125010d8688', '7ca4cb4f-5976-fc89-66c7-2e182f38a88a', '3030edf8-a59f-f0f6-de8b-6dbfcecd9c61', v_b2 + make_interval(mins => 0), v_b2 + make_interval(mins => 15), 'done', 21, 17, null, v_b2 + make_interval(mins => 15), 1, 'pool', null, null, null, null, null),
+    ('6a76b096-99d3-43f5-9871-052e61c3c789', '00000000-0000-0000-0000-00000000b202', 'f1eacd2b-54e0-1d11-1fc4-755ace2c221a', '5805974c-2319-2123-56ed-c8c5518affd9', 'b509d1c9-1f17-5ffd-cda5-2055e49b5042', '1f8b17e3-70bb-c61b-1409-fed02307d07d', v_b2 + make_interval(mins => 20), v_b2 + make_interval(mins => 35), 'done', 21, 10, null, v_b2 + make_interval(mins => 35), 1, 'pool', null, null, null, null, null),
+    ('0136663b-0ec7-950c-0a9b-f4cc5cee5d52', '00000000-0000-0000-0000-00000000b202', 'f1eacd2b-54e0-1d11-1fc4-755ace2c221a', 'cec0439c-30a0-d74e-78ca-44da643ae4e6', '6a8e2c93-2503-ab94-89dd-4a0fa5451eb4', 'd2167c25-ada1-845c-3e2c-7475e379a76b', v_b2 + make_interval(mins => 20), v_b2 + make_interval(mins => 35), 'done', 21, 8, null, v_b2 + make_interval(mins => 35), 1, 'pool', null, null, null, null, null),
+    ('5460ddc3-1131-88f8-daf6-58fccd01a9f2', '00000000-0000-0000-0000-00000000b202', 'e642d9e4-afbc-e1a3-f76b-ace2eb6d9526', 'b2f20b87-c94c-8cee-41ab-34e783fcd29b', '61f0390e-c8d8-83ad-f3d7-943cd7d09850', '49b25275-b2ef-532e-0df3-a2a407138dd2', v_b2 + make_interval(mins => 20), v_b2 + make_interval(mins => 35), 'done', 21, 17, null, v_b2 + make_interval(mins => 35), 1, 'pool', null, null, null, null, null),
+    ('77e893d9-5fe0-533e-c1e8-e1dd457c309e', '00000000-0000-0000-0000-00000000b202', 'e642d9e4-afbc-e1a3-f76b-ace2eb6d9526', '9aa91a16-1441-de81-7b8e-c125010d8688', '08e4809b-c356-c56e-a565-d3281ccfb62e', 'dd1da2a1-911b-e3ca-9a56-2d5bbdd59dd6', v_b2 + make_interval(mins => 20), v_b2 + make_interval(mins => 35), 'done', 21, 10, null, v_b2 + make_interval(mins => 35), 1, 'pool', null, null, null, null, null),
+    ('b49fc996-d158-33cc-0ac7-8046feac8f2d', '00000000-0000-0000-0000-00000000b202', '009181f6-0bbd-f636-750c-2da3dd2a1c34', 'b2f20b87-c94c-8cee-41ab-34e783fcd29b', 'feee637d-a37e-d88b-b4af-21e24da51576', '3030edf8-a59f-f0f6-de8b-6dbfcecd9c61', v_b2 + make_interval(mins => 40), v_b2 + make_interval(mins => 55), 'done', 21, 12, null, v_b2 + make_interval(mins => 55), 1, 'pool', null, null, null, null, null),
+    ('a0300257-814e-b2a7-b929-6d4b2a6d8e7a', '00000000-0000-0000-0000-00000000b202', '009181f6-0bbd-f636-750c-2da3dd2a1c34', '9aa91a16-1441-de81-7b8e-c125010d8688', '148e626a-5947-9ad2-219b-170932d2676c', '7ca4cb4f-5976-fc89-66c7-2e182f38a88a', v_b2 + make_interval(mins => 40), v_b2 + make_interval(mins => 55), 'done', 10, 21, null, v_b2 + make_interval(mins => 55), 1, 'pool', null, null, null, null, null),
+    ('e99300cb-799a-3b0d-73a7-937c80c11a3d', '00000000-0000-0000-0000-00000000b202', 'cebc23d4-4f0d-5c00-788c-440bbda14723', '5805974c-2319-2123-56ed-c8c5518affd9', '2073d404-5a30-c8c0-5852-8c8bce834aed', 'b0a84813-6768-373e-df14-7c9e8db9ef41', v_b2 + make_interval(mins => 40), v_b2 + make_interval(mins => 55), 'done', 21, 17, null, v_b2 + make_interval(mins => 55), 1, 'pool', null, null, null, null, null),
+    ('5ac1edb9-32e5-ef3c-d1cf-345770326e37', '00000000-0000-0000-0000-00000000b202', 'cebc23d4-4f0d-5c00-788c-440bbda14723', 'cec0439c-30a0-d74e-78ca-44da643ae4e6', 'b278ec3a-d598-8af5-926c-e566c0086834', '6d90612b-752d-6ab7-da21-90de7018a3a5', v_b2 + make_interval(mins => 40), v_b2 + make_interval(mins => 55), 'done', 17, 21, null, v_b2 + make_interval(mins => 55), 1, 'pool', null, null, null, null, null),
+    ('5983d500-0bd4-282c-85be-dac7aa0456e7', '00000000-0000-0000-0000-00000000b202', 'f1eacd2b-54e0-1d11-1fc4-755ace2c221a', '5805974c-2319-2123-56ed-c8c5518affd9', 'b509d1c9-1f17-5ffd-cda5-2055e49b5042', 'd2167c25-ada1-845c-3e2c-7475e379a76b', v_b2 + make_interval(mins => 60), v_b2 + make_interval(mins => 75), 'done', 21, 10, null, v_b2 + make_interval(mins => 75), 1, 'pool', null, null, null, null, null),
+    ('41827d24-3f47-1d91-0aa7-7a0a73cd5703', '00000000-0000-0000-0000-00000000b202', 'f1eacd2b-54e0-1d11-1fc4-755ace2c221a', 'cec0439c-30a0-d74e-78ca-44da643ae4e6', '1f8b17e3-70bb-c61b-1409-fed02307d07d', '6a8e2c93-2503-ab94-89dd-4a0fa5451eb4', v_b2 + make_interval(mins => 60), v_b2 + make_interval(mins => 75), 'done', 14, 21, null, v_b2 + make_interval(mins => 75), 1, 'pool', null, null, null, null, null),
+    ('771b27dd-474f-b393-d03c-a3c0fcd6f490', '00000000-0000-0000-0000-00000000b202', 'e642d9e4-afbc-e1a3-f76b-ace2eb6d9526', 'b2f20b87-c94c-8cee-41ab-34e783fcd29b', '61f0390e-c8d8-83ad-f3d7-943cd7d09850', 'dd1da2a1-911b-e3ca-9a56-2d5bbdd59dd6', v_b2 + make_interval(mins => 60), v_b2 + make_interval(mins => 75), 'done', 21, 8, null, v_b2 + make_interval(mins => 75), 1, 'pool', null, null, null, null, null),
+    ('5c1f308a-797f-527b-8413-35aeda215993', '00000000-0000-0000-0000-00000000b202', 'e642d9e4-afbc-e1a3-f76b-ace2eb6d9526', '9aa91a16-1441-de81-7b8e-c125010d8688', '49b25275-b2ef-532e-0df3-a2a407138dd2', '08e4809b-c356-c56e-a565-d3281ccfb62e', v_b2 + make_interval(mins => 60), v_b2 + make_interval(mins => 75), 'done', 10, 21, null, v_b2 + make_interval(mins => 75), 1, 'pool', null, null, null, null, null),
+    ('c8e4c64f-d22a-bf36-4393-3a604fcc4366', '00000000-0000-0000-0000-00000000b202', 'cebc23d4-4f0d-5c00-788c-440bbda14723', '5805974c-2319-2123-56ed-c8c5518affd9', '2073d404-5a30-c8c0-5852-8c8bce834aed', '6d90612b-752d-6ab7-da21-90de7018a3a5', v_b2 + make_interval(mins => 80), v_b2 + make_interval(mins => 95), 'done', 21, 10, null, v_b2 + make_interval(mins => 95), 1, 'pool', null, null, null, null, null),
+    ('baa553c1-252e-b375-f9a3-243728ecc019', '00000000-0000-0000-0000-00000000b202', 'cebc23d4-4f0d-5c00-788c-440bbda14723', 'cec0439c-30a0-d74e-78ca-44da643ae4e6', 'b0a84813-6768-373e-df14-7c9e8db9ef41', 'b278ec3a-d598-8af5-926c-e566c0086834', v_b2 + make_interval(mins => 80), v_b2 + make_interval(mins => 95), 'done', 21, 11, null, v_b2 + make_interval(mins => 95), 1, 'pool', null, null, null, null, null),
+    ('9670e416-6020-7ab7-fab4-e8f535d9bd59', '00000000-0000-0000-0000-00000000b202', '009181f6-0bbd-f636-750c-2da3dd2a1c34', 'b2f20b87-c94c-8cee-41ab-34e783fcd29b', 'feee637d-a37e-d88b-b4af-21e24da51576', '7ca4cb4f-5976-fc89-66c7-2e182f38a88a', v_b2 + make_interval(mins => 80), v_b2 + make_interval(mins => 95), 'done', 21, 11, null, v_b2 + make_interval(mins => 95), 1, 'pool', null, null, null, null, null),
+    ('14a279ff-e7d9-a80e-1096-dbe71df9e209', '00000000-0000-0000-0000-00000000b202', '009181f6-0bbd-f636-750c-2da3dd2a1c34', '9aa91a16-1441-de81-7b8e-c125010d8688', '3030edf8-a59f-f0f6-de8b-6dbfcecd9c61', '148e626a-5947-9ad2-219b-170932d2676c', v_b2 + make_interval(mins => 80), v_b2 + make_interval(mins => 95), 'done', 21, 17, null, v_b2 + make_interval(mins => 95), 1, 'pool', null, null, null, null, null),
+    ('6b5e4ff7-46c9-bc48-774d-3eb452068a22', '00000000-0000-0000-0000-00000000b202', 'f1eacd2b-54e0-1d11-1fc4-755ace2c221a', '5805974c-2319-2123-56ed-c8c5518affd9', 'b509d1c9-1f17-5ffd-cda5-2055e49b5042', '6a8e2c93-2503-ab94-89dd-4a0fa5451eb4', v_b2 + make_interval(mins => 100), v_b2 + make_interval(mins => 115), 'done', 21, 7, null, v_b2 + make_interval(mins => 115), 1, 'pool', null, null, null, null, null),
+    ('c02dd575-b153-9c50-8b73-6b1d876b8b40', '00000000-0000-0000-0000-00000000b202', 'f1eacd2b-54e0-1d11-1fc4-755ace2c221a', 'cec0439c-30a0-d74e-78ca-44da643ae4e6', 'd2167c25-ada1-845c-3e2c-7475e379a76b', '1f8b17e3-70bb-c61b-1409-fed02307d07d', v_b2 + make_interval(mins => 100), v_b2 + make_interval(mins => 115), 'done', 21, 12, null, v_b2 + make_interval(mins => 115), 1, 'pool', null, null, null, null, null),
+    ('a6e0a66b-19e2-0eac-b4bc-ac91e7ad8fb7', '00000000-0000-0000-0000-00000000b202', 'e642d9e4-afbc-e1a3-f76b-ace2eb6d9526', 'b2f20b87-c94c-8cee-41ab-34e783fcd29b', '61f0390e-c8d8-83ad-f3d7-943cd7d09850', '08e4809b-c356-c56e-a565-d3281ccfb62e', v_b2 + make_interval(mins => 100), v_b2 + make_interval(mins => 115), 'done', 21, 12, null, v_b2 + make_interval(mins => 115), 1, 'pool', null, null, null, null, null),
+    ('4ccb8df4-aec3-4384-f777-00255698f9b6', '00000000-0000-0000-0000-00000000b202', 'e642d9e4-afbc-e1a3-f76b-ace2eb6d9526', '9aa91a16-1441-de81-7b8e-c125010d8688', 'dd1da2a1-911b-e3ca-9a56-2d5bbdd59dd6', '49b25275-b2ef-532e-0df3-a2a407138dd2', v_b2 + make_interval(mins => 100), v_b2 + make_interval(mins => 115), 'done', 21, 16, null, v_b2 + make_interval(mins => 115), 1, 'pool', null, null, null, null, null),
+    ('b456dcc3-4d07-bcba-393c-6afb38346f78', '00000000-0000-0000-0000-00000000b202', null, '5805974c-2319-2123-56ed-c8c5518affd9', '2073d404-5a30-c8c0-5852-8c8bce834aed', '08e4809b-c356-c56e-a565-d3281ccfb62e', v_b2 + make_interval(mins => 120), v_b2 + make_interval(mins => 135), 'done', 21, 9, null, v_b2 + make_interval(mins => 135), 2, 'knockout', 1, 0, 0, $j${"k":"rank","tour":1,"pool":0,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":3,"rank":2}$j$::jsonb),
+    ('a5c0be60-d7bf-def5-32f4-d89033c520c7', '00000000-0000-0000-0000-00000000b202', null, 'cec0439c-30a0-d74e-78ca-44da643ae4e6', '61f0390e-c8d8-83ad-f3d7-943cd7d09850', '6d90612b-752d-6ab7-da21-90de7018a3a5', v_b2 + make_interval(mins => 120), v_b2 + make_interval(mins => 135), 'done', 21, 9, null, v_b2 + make_interval(mins => 135), 2, 'knockout', 1, 0, 1, $j${"k":"rank","tour":1,"pool":3,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":0,"rank":2}$j$::jsonb),
+    ('61e4fd8f-2b04-5316-4f8c-c6f1d2d33387', '00000000-0000-0000-0000-00000000b202', null, 'b2f20b87-c94c-8cee-41ab-34e783fcd29b', 'feee637d-a37e-d88b-b4af-21e24da51576', '6a8e2c93-2503-ab94-89dd-4a0fa5451eb4', v_b2 + make_interval(mins => 120), v_b2 + make_interval(mins => 135), 'done', 21, 10, null, v_b2 + make_interval(mins => 135), 2, 'knockout', 1, 0, 2, $j${"k":"rank","tour":1,"pool":1,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":2,"rank":2}$j$::jsonb),
+    ('2349e3aa-bc2e-3499-0103-3167bbe2af11', '00000000-0000-0000-0000-00000000b202', null, '9aa91a16-1441-de81-7b8e-c125010d8688', 'b509d1c9-1f17-5ffd-cda5-2055e49b5042', '7ca4cb4f-5976-fc89-66c7-2e182f38a88a', v_b2 + make_interval(mins => 120), v_b2 + make_interval(mins => 135), 'done', 21, 11, null, v_b2 + make_interval(mins => 135), 2, 'knockout', 1, 0, 3, $j${"k":"rank","tour":1,"pool":2,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":1,"rank":2}$j$::jsonb),
+    ('d86a88ae-baba-1cb4-7aaf-783e869a6dec', '00000000-0000-0000-0000-00000000b202', null, '5805974c-2319-2123-56ed-c8c5518affd9', '2073d404-5a30-c8c0-5852-8c8bce834aed', '61f0390e-c8d8-83ad-f3d7-943cd7d09850', v_b2 + make_interval(mins => 140), v_b2 + make_interval(mins => 155), 'done', 21, 14, null, v_b2 + make_interval(mins => 155), 2, 'knockout', 1, 1, 0, $j${"k":"winner","tour":2,"bracket":1,"round":0,"slot":0}$j$::jsonb, $j${"k":"winner","tour":2,"bracket":1,"round":0,"slot":1}$j$::jsonb),
+    ('d5f846a4-b16d-545d-bf1c-ce31675ca3fa', '00000000-0000-0000-0000-00000000b202', null, 'cec0439c-30a0-d74e-78ca-44da643ae4e6', 'feee637d-a37e-d88b-b4af-21e24da51576', 'b509d1c9-1f17-5ffd-cda5-2055e49b5042', v_b2 + make_interval(mins => 140), v_b2 + make_interval(mins => 155), 'done', 21, 12, null, v_b2 + make_interval(mins => 155), 2, 'knockout', 1, 1, 1, $j${"k":"winner","tour":2,"bracket":1,"round":0,"slot":2}$j$::jsonb, $j${"k":"winner","tour":2,"bracket":1,"round":0,"slot":3}$j$::jsonb),
+    ('74ca185a-1bd2-77f1-e045-7844016c68b3', '00000000-0000-0000-0000-00000000b202', null, '5805974c-2319-2123-56ed-c8c5518affd9', '2073d404-5a30-c8c0-5852-8c8bce834aed', 'feee637d-a37e-d88b-b4af-21e24da51576', v_b2 + make_interval(mins => 160), v_b2 + make_interval(mins => 175), 'done', 21, 16, null, v_b2 + make_interval(mins => 175), 2, 'knockout', 1, 2, 0, $j${"k":"winner","tour":2,"bracket":1,"round":1,"slot":0}$j$::jsonb, $j${"k":"winner","tour":2,"bracket":1,"round":1,"slot":1}$j$::jsonb);
+  insert into public.format_proposal_requests (tournament_id, requested_by, status, chosen_index, result) values ('00000000-0000-0000-0000-00000000b202', v_owner, 'done', 0, $j${"interpreted":{"rules":{"pool_count":4,"break_minutes":5,"match_duration_minutes":15,"rounds":{"count":2,"list":[{"type":"pools","qualifiers":2},{"type":"knockout","brackets":1,"size":8}]},"scoring":{"points_to_win":21}},"notes":["2 tours demandés dans la description"]},"interpreted_violations":[],"accepted":[{"title":"4 poules de 4 puis tableau final de 8","summary":"16 équipes en 4 poules de 4, matchs de 15 minutes ou 21 points. 2 tours : un tour de poules, puis une élimination directe avec les 2 premiers de chaque poule (quarts, demis, finale).","wish_fit":"full","deviations":[],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":5,"match_duration_minutes":15,"rounds":{"count":2,"list":[{"type":"pools","qualifiers":2},{"type":"knockout","brackets":1,"size":8}]},"scoring":{"points_to_win":21}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":31,"totalMinutes":180,"budgetMinutes":null,"overrunMinutes":0}},{"title":"4 poules de 4","summary":"Seulement le tour de poules, sans phase finale.","wish_fit":"alternative","deviations":["Pas d'élimination directe : un seul tour de poules."],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":5,"match_duration_minutes":15,"rounds":{"count":1,"list":[{"type":"pools"}]},"scoring":{"points_to_win":21}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":24,"totalMinutes":115,"budgetMinutes":null,"overrunMinutes":0}},{"title":"4 poules de 4 puis tableau final de 8 (matchs plus courts)","summary":"Même format, matchs un peu plus courts pour gagner du temps.","wish_fit":"alternative","deviations":["Matchs de 10 minutes au lieu de 15."],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":5,"match_duration_minutes":10,"rounds":{"count":2,"list":[{"type":"pools","qualifiers":2},{"type":"knockout","brackets":1,"size":8}]},"scoring":{"points_to_win":21}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":31,"totalMinutes":135,"budgetMinutes":null,"overrunMinutes":0}}],"rejected_count":0,"duplicates":0,"interpretation_omitted":false}$j$::jsonb);
 
-  -- 3. OPEN: handball, registrations in progress (6 accepted, 1 pending, 1 waiting list), no pools nor schedule yet
-  perform pg_temp.seed_tournament('00000000-0000-0000-0000-00000000b103', 3, v_owner, 'challenge-hand-over', 'Challenge Hand-Over',
-    'handball', date_trunc('day', v_now) + interval '30 days' + interval '10 hours', 'Gymnase des Passerelles', 10, 'open', true,
-    'Une seule poule de 8 équipes, tout le monde rencontre tout le monde. Matchs de 2 x 20 minutes, 15 minutes de pause.',
-    '{"pool_count": 1, "format": "round_robin", "break_minutes": 15}'::jsonb, 2, 0, 8, 6, 1, 1);
+  -- 3. Coupe du Compilateur (football-5, terminé, 3 tours)
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, venue, capacity, rules, format_description, status, is_public, created_by)
+  select '00000000-0000-0000-0000-00000000b203', 'coupe-du-compilateur', 'Coupe du Compilateur', d.id, v_b3 + make_interval(mins => 0), 'Five du Campus', 16, $j${"pool_count":4,"format":"round_robin","break_minutes":10,"match_duration_minutes":20,"rounds":{"count":3,"list":[{"type":"pools","qualifiers":2},{"type":"pools","pools":2,"qualifiers":2},{"type":"knockout","brackets":1,"size":4}]}}$j$::jsonb, '16 équipes, 3 tours : 4 poules de 4, puis les 2 premiers de chaque poule se retrouvent en 2 nouvelles poules de 4, puis une élimination directe de 4 équipes (demi-finales et finale).', 'done', true, v_owner
+  from public.disciplines d where d.slug = 'football-5';
+  insert into public.fields (id, tournament_id, name) values
+    ('8dc067c5-107b-bd9c-bdb0-5742b1078c8e', '00000000-0000-0000-0000-00000000b203', 'Terrain 1'),
+    ('4adf3e6e-4eb0-105d-7843-15e5ccbb6a73', '00000000-0000-0000-0000-00000000b203', 'Terrain 2'),
+    ('9552f7e7-1bc9-39dc-e79a-a5d2d82572bd', '00000000-0000-0000-0000-00000000b203', 'Terrain 3'),
+    ('54c22a3d-4f76-2ae8-da5d-163506e2aa89', '00000000-0000-0000-0000-00000000b203', 'Terrain 4');
+  insert into public.pools (id, tournament_id, name, position, tour) values
+    ('3afbbb67-e015-8571-8583-e1beb84402c9', '00000000-0000-0000-0000-00000000b203', 'Poule A', 1, 1),
+    ('3174fc30-ddda-5454-3901-de1c5b87d706', '00000000-0000-0000-0000-00000000b203', 'Poule B', 2, 1),
+    ('31f067c2-8841-80c9-adb5-fb4b6bbaac3d', '00000000-0000-0000-0000-00000000b203', 'Poule C', 3, 1),
+    ('ccd72c10-96ec-2c8e-d4bd-4d581d8d6d22', '00000000-0000-0000-0000-00000000b203', 'Poule D', 4, 1),
+    ('b3d1b77c-b960-6775-d6ec-5decaa0b8e99', '00000000-0000-0000-0000-00000000b203', 'Poule A · T2', 5, 2),
+    ('c95d4a3a-a665-dea9-a37e-8780c2401805', '00000000-0000-0000-0000-00000000b203', 'Poule B · T2', 6, 2);
+  insert into public.teams (id, tournament_id, pool_id, pool_position, name, contact_email, status) values
+    ('d78def35-d39d-bd5a-d590-28af5d21f153', '00000000-0000-0000-0000-00000000b203', '3afbbb67-e015-8571-8583-e1beb84402c9', 0, 'Les Pare-Feu Percés', 'equipe10@demo.test', 'accepted'),
+    ('6dcd6c5f-d4dc-b138-61c7-e62fd4eec037', '00000000-0000-0000-0000-00000000b203', '3174fc30-ddda-5454-3901-de1c5b87d706', 0, 'Les Smash-Cookies', 'equipe11@demo.test', 'accepted'),
+    ('6b5dc081-bef0-95a8-8c99-eaa26e08e9c7', '00000000-0000-0000-0000-00000000b203', '31f067c2-8841-80c9-adb5-fb4b6bbaac3d', 0, 'Les Mots de Passe 123456', 'equipe12@demo.test', 'accepted'),
+    ('1be47054-0ade-ad6c-68e8-6ba4627cccbb', '00000000-0000-0000-0000-00000000b203', 'ccd72c10-96ec-2c8e-d4bd-4d581d8d6d22', 0, 'Les Lag Spikes', 'equipe13@demo.test', 'accepted'),
+    ('ab78f6cc-9f7d-ed4a-9287-a516ad20da06', '00000000-0000-0000-0000-00000000b203', '3afbbb67-e015-8571-8583-e1beb84402c9', 1, 'Le Cloud Hybride', 'equipe14@demo.test', 'accepted'),
+    ('77e938c0-3c6c-454f-b0f3-0c513f2176b6', '00000000-0000-0000-0000-00000000b203', '3174fc30-ddda-5454-3901-de1c5b87d706', 1, 'Les Zéros et les Uns', 'equipe15@demo.test', 'accepted'),
+    ('76c0dcf2-7782-8025-4e15-6e029f940369', '00000000-0000-0000-0000-00000000b203', '31f067c2-8841-80c9-adb5-fb4b6bbaac3d', 1, 'Wi-Fi Faible, Smash Fort', 'equipe16@demo.test', 'accepted'),
+    ('3562d03c-7f1b-eece-d589-bc5c0ba8acce', '00000000-0000-0000-0000-00000000b203', 'ccd72c10-96ec-2c8e-d4bd-4d581d8d6d22', 1, 'Les Block-Chaînes', 'equipe1@demo.test', 'accepted'),
+    ('6104fea7-43b5-fcdd-05af-f36bb6fe2680', '00000000-0000-0000-0000-00000000b203', '3afbbb67-e015-8571-8583-e1beb84402c9', 2, 'Ace as a Service', 'equipe2@demo.test', 'accepted'),
+    ('88d6491d-d5ac-c215-6258-4179dab0174a', '00000000-0000-0000-0000-00000000b203', '3174fc30-ddda-5454-3901-de1c5b87d706', 2, 'Les Passeurs de Paquets', 'equipe3@demo.test', 'accepted'),
+    ('04166bf3-375b-ed9a-43e3-ac4691fe40e0', '00000000-0000-0000-0000-00000000b203', '31f067c2-8841-80c9-adb5-fb4b6bbaac3d', 2, 'Les Libéros Linux', 'equipe4@demo.test', 'accepted'),
+    ('ffd63ace-97b0-6299-c54c-dfd19f57dd4b', '00000000-0000-0000-0000-00000000b203', 'ccd72c10-96ec-2c8e-d4bd-4d581d8d6d22', 2, 'Attaque DDoS', 'equipe5@demo.test', 'accepted'),
+    ('08305202-f90d-d2f7-2041-d423f612bbdb', '00000000-0000-0000-0000-00000000b203', '3afbbb67-e015-8571-8583-e1beb84402c9', 3, 'Git Push --Force', 'equipe6@demo.test', 'accepted'),
+    ('1d4e6e26-bde7-8486-07fd-3ce6400d3641', '00000000-0000-0000-0000-00000000b203', '3174fc30-ddda-5454-3901-de1c5b87d706', 3, 'Les 404 Introuvables', 'equipe7@demo.test', 'accepted'),
+    ('e903bca3-f6ef-4fa3-eadb-5270dbe7b186', '00000000-0000-0000-0000-00000000b203', '31f067c2-8841-80c9-adb5-fb4b6bbaac3d', 3, 'Les Débogueurs Anonymes', 'equipe8@demo.test', 'accepted'),
+    ('048c3730-b8a4-96ff-5498-b4f9c639a237', '00000000-0000-0000-0000-00000000b203', 'ccd72c10-96ec-2c8e-d4bd-4d581d8d6d22', 3, 'Ctrl+Alt+Smash', 'equipe9@demo.test', 'accepted');
+  insert into public.matches (id, tournament_id, pool_id, field_id, team_a, team_b, starts_at, ends_at, status, score_a, score_b, set_scores, finished_at, tour, stage, bracket, round_no, slot, source_a, source_b) values
+    ('e4263bea-9310-8368-6bd5-3d3adbea5c3e', '00000000-0000-0000-0000-00000000b203', '3afbbb67-e015-8571-8583-e1beb84402c9', '8dc067c5-107b-bd9c-bdb0-5742b1078c8e', 'd78def35-d39d-bd5a-d590-28af5d21f153', '08305202-f90d-d2f7-2041-d423f612bbdb', v_b3 + make_interval(mins => 0), v_b3 + make_interval(mins => 20), 'done', 2, 0, null, v_b3 + make_interval(mins => 20), 1, 'pool', null, null, null, null, null),
+    ('5ac3b675-be4d-ca90-4385-9298e55af361', '00000000-0000-0000-0000-00000000b203', '3afbbb67-e015-8571-8583-e1beb84402c9', '4adf3e6e-4eb0-105d-7843-15e5ccbb6a73', 'ab78f6cc-9f7d-ed4a-9287-a516ad20da06', '6104fea7-43b5-fcdd-05af-f36bb6fe2680', v_b3 + make_interval(mins => 0), v_b3 + make_interval(mins => 20), 'done', 2, 1, null, v_b3 + make_interval(mins => 20), 1, 'pool', null, null, null, null, null),
+    ('fdc464a8-1e43-eedc-1e51-91db5ebc09fe', '00000000-0000-0000-0000-00000000b203', '3174fc30-ddda-5454-3901-de1c5b87d706', '9552f7e7-1bc9-39dc-e79a-a5d2d82572bd', '6dcd6c5f-d4dc-b138-61c7-e62fd4eec037', '1d4e6e26-bde7-8486-07fd-3ce6400d3641', v_b3 + make_interval(mins => 0), v_b3 + make_interval(mins => 20), 'done', 3, 0, null, v_b3 + make_interval(mins => 20), 1, 'pool', null, null, null, null, null),
+    ('1fec4f5b-5137-1010-4728-5b823c6a59bc', '00000000-0000-0000-0000-00000000b203', '3174fc30-ddda-5454-3901-de1c5b87d706', '54c22a3d-4f76-2ae8-da5d-163506e2aa89', '77e938c0-3c6c-454f-b0f3-0c513f2176b6', '88d6491d-d5ac-c215-6258-4179dab0174a', v_b3 + make_interval(mins => 0), v_b3 + make_interval(mins => 20), 'done', 3, 1, null, v_b3 + make_interval(mins => 20), 1, 'pool', null, null, null, null, null),
+    ('be07cccd-1002-b2fa-6af5-f12d9b54cb1e', '00000000-0000-0000-0000-00000000b203', '31f067c2-8841-80c9-adb5-fb4b6bbaac3d', '8dc067c5-107b-bd9c-bdb0-5742b1078c8e', '6b5dc081-bef0-95a8-8c99-eaa26e08e9c7', 'e903bca3-f6ef-4fa3-eadb-5270dbe7b186', v_b3 + make_interval(mins => 30), v_b3 + make_interval(mins => 50), 'done', 5, 2, null, v_b3 + make_interval(mins => 50), 1, 'pool', null, null, null, null, null),
+    ('8a5b92d0-6ce0-713b-3816-1ce35702f20b', '00000000-0000-0000-0000-00000000b203', '31f067c2-8841-80c9-adb5-fb4b6bbaac3d', '4adf3e6e-4eb0-105d-7843-15e5ccbb6a73', '76c0dcf2-7782-8025-4e15-6e029f940369', '04166bf3-375b-ed9a-43e3-ac4691fe40e0', v_b3 + make_interval(mins => 30), v_b3 + make_interval(mins => 50), 'done', 4, 1, null, v_b3 + make_interval(mins => 50), 1, 'pool', null, null, null, null, null),
+    ('f0af3688-91b8-76fd-caf6-6fcd2cf24a7d', '00000000-0000-0000-0000-00000000b203', 'ccd72c10-96ec-2c8e-d4bd-4d581d8d6d22', '9552f7e7-1bc9-39dc-e79a-a5d2d82572bd', '1be47054-0ade-ad6c-68e8-6ba4627cccbb', '048c3730-b8a4-96ff-5498-b4f9c639a237', v_b3 + make_interval(mins => 30), v_b3 + make_interval(mins => 50), 'done', 2, 0, null, v_b3 + make_interval(mins => 50), 1, 'pool', null, null, null, null, null),
+    ('c077bf9d-6a38-54a5-f292-a5805ca3e812', '00000000-0000-0000-0000-00000000b203', 'ccd72c10-96ec-2c8e-d4bd-4d581d8d6d22', '54c22a3d-4f76-2ae8-da5d-163506e2aa89', '3562d03c-7f1b-eece-d589-bc5c0ba8acce', 'ffd63ace-97b0-6299-c54c-dfd19f57dd4b', v_b3 + make_interval(mins => 30), v_b3 + make_interval(mins => 50), 'done', 3, 2, null, v_b3 + make_interval(mins => 50), 1, 'pool', null, null, null, null, null),
+    ('5db249fa-17cf-eb70-07d9-746427d88c5c', '00000000-0000-0000-0000-00000000b203', '3174fc30-ddda-5454-3901-de1c5b87d706', '9552f7e7-1bc9-39dc-e79a-a5d2d82572bd', '6dcd6c5f-d4dc-b138-61c7-e62fd4eec037', '88d6491d-d5ac-c215-6258-4179dab0174a', v_b3 + make_interval(mins => 60), v_b3 + make_interval(mins => 80), 'done', 4, 2, null, v_b3 + make_interval(mins => 80), 1, 'pool', null, null, null, null, null),
+    ('d1b2292a-a202-ab91-e956-18545aafa71b', '00000000-0000-0000-0000-00000000b203', '3174fc30-ddda-5454-3901-de1c5b87d706', '54c22a3d-4f76-2ae8-da5d-163506e2aa89', '1d4e6e26-bde7-8486-07fd-3ce6400d3641', '77e938c0-3c6c-454f-b0f3-0c513f2176b6', v_b3 + make_interval(mins => 60), v_b3 + make_interval(mins => 80), 'done', 0, 2, null, v_b3 + make_interval(mins => 80), 1, 'pool', null, null, null, null, null),
+    ('71b3486b-e047-e03e-dcd1-3898da31b6e9', '00000000-0000-0000-0000-00000000b203', '3afbbb67-e015-8571-8583-e1beb84402c9', '8dc067c5-107b-bd9c-bdb0-5742b1078c8e', 'd78def35-d39d-bd5a-d590-28af5d21f153', '6104fea7-43b5-fcdd-05af-f36bb6fe2680', v_b3 + make_interval(mins => 60), v_b3 + make_interval(mins => 80), 'done', 3, 1, null, v_b3 + make_interval(mins => 80), 1, 'pool', null, null, null, null, null),
+    ('7d92692c-f86c-251b-3dd6-eeaaa2f974b6', '00000000-0000-0000-0000-00000000b203', '3afbbb67-e015-8571-8583-e1beb84402c9', '4adf3e6e-4eb0-105d-7843-15e5ccbb6a73', '08305202-f90d-d2f7-2041-d423f612bbdb', 'ab78f6cc-9f7d-ed4a-9287-a516ad20da06', v_b3 + make_interval(mins => 60), v_b3 + make_interval(mins => 80), 'done', 0, 1, null, v_b3 + make_interval(mins => 80), 1, 'pool', null, null, null, null, null),
+    ('7b6c3f5f-733b-4ecc-1b4f-faa167f68e31', '00000000-0000-0000-0000-00000000b203', '31f067c2-8841-80c9-adb5-fb4b6bbaac3d', '8dc067c5-107b-bd9c-bdb0-5742b1078c8e', '6b5dc081-bef0-95a8-8c99-eaa26e08e9c7', '04166bf3-375b-ed9a-43e3-ac4691fe40e0', v_b3 + make_interval(mins => 90), v_b3 + make_interval(mins => 110), 'done', 3, 2, null, v_b3 + make_interval(mins => 110), 1, 'pool', null, null, null, null, null),
+    ('8e6d0e5c-b651-e50e-dedc-ef67d77238de', '00000000-0000-0000-0000-00000000b203', '31f067c2-8841-80c9-adb5-fb4b6bbaac3d', '4adf3e6e-4eb0-105d-7843-15e5ccbb6a73', 'e903bca3-f6ef-4fa3-eadb-5270dbe7b186', '76c0dcf2-7782-8025-4e15-6e029f940369', v_b3 + make_interval(mins => 90), v_b3 + make_interval(mins => 110), 'done', 1, 2, null, v_b3 + make_interval(mins => 110), 1, 'pool', null, null, null, null, null),
+    ('044b3fbc-1e53-7e48-98ef-8eff0da12424', '00000000-0000-0000-0000-00000000b203', 'ccd72c10-96ec-2c8e-d4bd-4d581d8d6d22', '9552f7e7-1bc9-39dc-e79a-a5d2d82572bd', '1be47054-0ade-ad6c-68e8-6ba4627cccbb', 'ffd63ace-97b0-6299-c54c-dfd19f57dd4b', v_b3 + make_interval(mins => 90), v_b3 + make_interval(mins => 110), 'done', 4, 2, null, v_b3 + make_interval(mins => 110), 1, 'pool', null, null, null, null, null),
+    ('d42b5e18-2472-33d6-24cb-908541e9d637', '00000000-0000-0000-0000-00000000b203', 'ccd72c10-96ec-2c8e-d4bd-4d581d8d6d22', '54c22a3d-4f76-2ae8-da5d-163506e2aa89', '048c3730-b8a4-96ff-5498-b4f9c639a237', '3562d03c-7f1b-eece-d589-bc5c0ba8acce', v_b3 + make_interval(mins => 90), v_b3 + make_interval(mins => 110), 'done', 0, 3, null, v_b3 + make_interval(mins => 110), 1, 'pool', null, null, null, null, null),
+    ('5d8e99a9-a71d-72e5-9d1d-a656a60c2894', '00000000-0000-0000-0000-00000000b203', '3afbbb67-e015-8571-8583-e1beb84402c9', '8dc067c5-107b-bd9c-bdb0-5742b1078c8e', 'd78def35-d39d-bd5a-d590-28af5d21f153', 'ab78f6cc-9f7d-ed4a-9287-a516ad20da06', v_b3 + make_interval(mins => 120), v_b3 + make_interval(mins => 140), 'done', 5, 2, null, v_b3 + make_interval(mins => 140), 1, 'pool', null, null, null, null, null),
+    ('bbeba596-c06f-a402-6d86-5485ebfe1707', '00000000-0000-0000-0000-00000000b203', '3afbbb67-e015-8571-8583-e1beb84402c9', '4adf3e6e-4eb0-105d-7843-15e5ccbb6a73', '6104fea7-43b5-fcdd-05af-f36bb6fe2680', '08305202-f90d-d2f7-2041-d423f612bbdb', v_b3 + make_interval(mins => 120), v_b3 + make_interval(mins => 140), 'done', 2, 0, null, v_b3 + make_interval(mins => 140), 1, 'pool', null, null, null, null, null),
+    ('ef5b6b96-e540-da38-a2ee-f7193ba8f8be', '00000000-0000-0000-0000-00000000b203', '3174fc30-ddda-5454-3901-de1c5b87d706', '9552f7e7-1bc9-39dc-e79a-a5d2d82572bd', '6dcd6c5f-d4dc-b138-61c7-e62fd4eec037', '77e938c0-3c6c-454f-b0f3-0c513f2176b6', v_b3 + make_interval(mins => 120), v_b3 + make_interval(mins => 140), 'done', 4, 2, null, v_b3 + make_interval(mins => 140), 1, 'pool', null, null, null, null, null),
+    ('4c42cac9-9182-27ff-73da-e01b4878ad59', '00000000-0000-0000-0000-00000000b203', '3174fc30-ddda-5454-3901-de1c5b87d706', '54c22a3d-4f76-2ae8-da5d-163506e2aa89', '88d6491d-d5ac-c215-6258-4179dab0174a', '1d4e6e26-bde7-8486-07fd-3ce6400d3641', v_b3 + make_interval(mins => 120), v_b3 + make_interval(mins => 140), 'done', 2, 1, null, v_b3 + make_interval(mins => 140), 1, 'pool', null, null, null, null, null),
+    ('e5535445-4c22-1d9d-6bdd-30a5c4fc9081', '00000000-0000-0000-0000-00000000b203', '31f067c2-8841-80c9-adb5-fb4b6bbaac3d', '8dc067c5-107b-bd9c-bdb0-5742b1078c8e', '6b5dc081-bef0-95a8-8c99-eaa26e08e9c7', '76c0dcf2-7782-8025-4e15-6e029f940369', v_b3 + make_interval(mins => 150), v_b3 + make_interval(mins => 170), 'done', 4, 1, null, v_b3 + make_interval(mins => 170), 1, 'pool', null, null, null, null, null),
+    ('3140b4d0-08b7-4aa4-04bc-e25a532b01c4', '00000000-0000-0000-0000-00000000b203', '31f067c2-8841-80c9-adb5-fb4b6bbaac3d', '4adf3e6e-4eb0-105d-7843-15e5ccbb6a73', '04166bf3-375b-ed9a-43e3-ac4691fe40e0', 'e903bca3-f6ef-4fa3-eadb-5270dbe7b186', v_b3 + make_interval(mins => 150), v_b3 + make_interval(mins => 170), 'done', 4, 1, null, v_b3 + make_interval(mins => 170), 1, 'pool', null, null, null, null, null),
+    ('504958e7-9869-4920-987f-e1daa4750fcc', '00000000-0000-0000-0000-00000000b203', 'ccd72c10-96ec-2c8e-d4bd-4d581d8d6d22', '9552f7e7-1bc9-39dc-e79a-a5d2d82572bd', '1be47054-0ade-ad6c-68e8-6ba4627cccbb', '3562d03c-7f1b-eece-d589-bc5c0ba8acce', v_b3 + make_interval(mins => 150), v_b3 + make_interval(mins => 170), 'done', 3, 0, null, v_b3 + make_interval(mins => 170), 1, 'pool', null, null, null, null, null),
+    ('76034937-25dc-fde1-1b35-99be9ce743a3', '00000000-0000-0000-0000-00000000b203', 'ccd72c10-96ec-2c8e-d4bd-4d581d8d6d22', '54c22a3d-4f76-2ae8-da5d-163506e2aa89', 'ffd63ace-97b0-6299-c54c-dfd19f57dd4b', '048c3730-b8a4-96ff-5498-b4f9c639a237', v_b3 + make_interval(mins => 150), v_b3 + make_interval(mins => 170), 'done', 3, 1, null, v_b3 + make_interval(mins => 170), 1, 'pool', null, null, null, null, null),
+    ('6c68e56e-1697-2a56-8507-29b33381f92e', '00000000-0000-0000-0000-00000000b203', 'b3d1b77c-b960-6775-d6ec-5decaa0b8e99', '8dc067c5-107b-bd9c-bdb0-5742b1078c8e', 'd78def35-d39d-bd5a-d590-28af5d21f153', '76c0dcf2-7782-8025-4e15-6e029f940369', v_b3 + make_interval(mins => 180), v_b3 + make_interval(mins => 200), 'done', 4, 1, null, v_b3 + make_interval(mins => 200), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":0,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":2,"rank":2}$j$::jsonb),
+    ('00a6c9ee-02dc-2967-bfbf-4dbcf0963107', '00000000-0000-0000-0000-00000000b203', 'b3d1b77c-b960-6775-d6ec-5decaa0b8e99', '4adf3e6e-4eb0-105d-7843-15e5ccbb6a73', '6b5dc081-bef0-95a8-8c99-eaa26e08e9c7', 'ab78f6cc-9f7d-ed4a-9287-a516ad20da06', v_b3 + make_interval(mins => 180), v_b3 + make_interval(mins => 200), 'done', 3, 2, null, v_b3 + make_interval(mins => 200), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":2,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":0,"rank":2}$j$::jsonb),
+    ('53a91e67-9ce8-0867-7b06-4b5daaced55f', '00000000-0000-0000-0000-00000000b203', 'c95d4a3a-a665-dea9-a37e-8780c2401805', '9552f7e7-1bc9-39dc-e79a-a5d2d82572bd', '6dcd6c5f-d4dc-b138-61c7-e62fd4eec037', '3562d03c-7f1b-eece-d589-bc5c0ba8acce', v_b3 + make_interval(mins => 180), v_b3 + make_interval(mins => 200), 'done', 5, 2, null, v_b3 + make_interval(mins => 200), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":1,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":3,"rank":2}$j$::jsonb),
+    ('41d68a8e-8b78-2327-bb7a-73d1e8afdf68', '00000000-0000-0000-0000-00000000b203', 'c95d4a3a-a665-dea9-a37e-8780c2401805', '54c22a3d-4f76-2ae8-da5d-163506e2aa89', '1be47054-0ade-ad6c-68e8-6ba4627cccbb', '77e938c0-3c6c-454f-b0f3-0c513f2176b6', v_b3 + make_interval(mins => 180), v_b3 + make_interval(mins => 200), 'done', 2, 1, null, v_b3 + make_interval(mins => 200), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":3,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":1,"rank":2}$j$::jsonb),
+    ('8dac8224-291e-7599-0d50-927147707b8e', '00000000-0000-0000-0000-00000000b203', 'b3d1b77c-b960-6775-d6ec-5decaa0b8e99', '8dc067c5-107b-bd9c-bdb0-5742b1078c8e', 'd78def35-d39d-bd5a-d590-28af5d21f153', 'ab78f6cc-9f7d-ed4a-9287-a516ad20da06', v_b3 + make_interval(mins => 210), v_b3 + make_interval(mins => 230), 'done', 4, 2, null, v_b3 + make_interval(mins => 230), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":0,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":0,"rank":2}$j$::jsonb),
+    ('619d77dd-6b6c-e62b-da6e-52ccce0f992f', '00000000-0000-0000-0000-00000000b203', 'b3d1b77c-b960-6775-d6ec-5decaa0b8e99', '4adf3e6e-4eb0-105d-7843-15e5ccbb6a73', '76c0dcf2-7782-8025-4e15-6e029f940369', '6b5dc081-bef0-95a8-8c99-eaa26e08e9c7', v_b3 + make_interval(mins => 210), v_b3 + make_interval(mins => 230), 'done', 0, 3, null, v_b3 + make_interval(mins => 230), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":2,"rank":2}$j$::jsonb, $j${"k":"rank","tour":1,"pool":2,"rank":1}$j$::jsonb),
+    ('c898a0ed-335a-849c-5ce6-a0c5eb3a2e8d', '00000000-0000-0000-0000-00000000b203', 'c95d4a3a-a665-dea9-a37e-8780c2401805', '9552f7e7-1bc9-39dc-e79a-a5d2d82572bd', '6dcd6c5f-d4dc-b138-61c7-e62fd4eec037', '77e938c0-3c6c-454f-b0f3-0c513f2176b6', v_b3 + make_interval(mins => 210), v_b3 + make_interval(mins => 230), 'done', 4, 2, null, v_b3 + make_interval(mins => 230), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":1,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":1,"rank":2}$j$::jsonb),
+    ('8677ce8a-9767-cfc2-783f-3e1b38821193', '00000000-0000-0000-0000-00000000b203', 'c95d4a3a-a665-dea9-a37e-8780c2401805', '54c22a3d-4f76-2ae8-da5d-163506e2aa89', '3562d03c-7f1b-eece-d589-bc5c0ba8acce', '1be47054-0ade-ad6c-68e8-6ba4627cccbb', v_b3 + make_interval(mins => 210), v_b3 + make_interval(mins => 230), 'done', 1, 3, null, v_b3 + make_interval(mins => 230), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":3,"rank":2}$j$::jsonb, $j${"k":"rank","tour":1,"pool":3,"rank":1}$j$::jsonb),
+    ('672cc9bb-68bc-5c6d-17f1-75ffc891912d', '00000000-0000-0000-0000-00000000b203', 'c95d4a3a-a665-dea9-a37e-8780c2401805', '9552f7e7-1bc9-39dc-e79a-a5d2d82572bd', '6dcd6c5f-d4dc-b138-61c7-e62fd4eec037', '1be47054-0ade-ad6c-68e8-6ba4627cccbb', v_b3 + make_interval(mins => 240), v_b3 + make_interval(mins => 260), 'done', 2, 1, null, v_b3 + make_interval(mins => 260), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":1,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":3,"rank":1}$j$::jsonb),
+    ('b91bb236-9882-b839-fca1-df84b04f4cd0', '00000000-0000-0000-0000-00000000b203', 'c95d4a3a-a665-dea9-a37e-8780c2401805', '54c22a3d-4f76-2ae8-da5d-163506e2aa89', '77e938c0-3c6c-454f-b0f3-0c513f2176b6', '3562d03c-7f1b-eece-d589-bc5c0ba8acce', v_b3 + make_interval(mins => 240), v_b3 + make_interval(mins => 260), 'done', 3, 2, null, v_b3 + make_interval(mins => 260), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":1,"rank":2}$j$::jsonb, $j${"k":"rank","tour":1,"pool":3,"rank":2}$j$::jsonb),
+    ('5ccd55ad-564b-ec1f-1439-16d41666fcd2', '00000000-0000-0000-0000-00000000b203', 'b3d1b77c-b960-6775-d6ec-5decaa0b8e99', '8dc067c5-107b-bd9c-bdb0-5742b1078c8e', 'd78def35-d39d-bd5a-d590-28af5d21f153', '6b5dc081-bef0-95a8-8c99-eaa26e08e9c7', v_b3 + make_interval(mins => 240), v_b3 + make_interval(mins => 260), 'done', 4, 2, null, v_b3 + make_interval(mins => 260), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":0,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":2,"rank":1}$j$::jsonb),
+    ('663df55d-f569-c253-e46d-435ff0f06461', '00000000-0000-0000-0000-00000000b203', 'b3d1b77c-b960-6775-d6ec-5decaa0b8e99', '4adf3e6e-4eb0-105d-7843-15e5ccbb6a73', 'ab78f6cc-9f7d-ed4a-9287-a516ad20da06', '76c0dcf2-7782-8025-4e15-6e029f940369', v_b3 + make_interval(mins => 240), v_b3 + make_interval(mins => 260), 'done', 3, 2, null, v_b3 + make_interval(mins => 260), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":0,"rank":2}$j$::jsonb, $j${"k":"rank","tour":1,"pool":2,"rank":2}$j$::jsonb),
+    ('3f2b1e53-71d9-a172-a4bb-630919263ff4', '00000000-0000-0000-0000-00000000b203', null, '8dc067c5-107b-bd9c-bdb0-5742b1078c8e', 'd78def35-d39d-bd5a-d590-28af5d21f153', '1be47054-0ade-ad6c-68e8-6ba4627cccbb', v_b3 + make_interval(mins => 270), v_b3 + make_interval(mins => 290), 'done', 3, 1, null, v_b3 + make_interval(mins => 290), 3, 'knockout', 1, 0, 0, $j${"k":"rank","tour":2,"pool":0,"rank":1}$j$::jsonb, $j${"k":"rank","tour":2,"pool":1,"rank":2}$j$::jsonb),
+    ('5811873e-31c9-8ea8-cba0-a71ee40accf3', '00000000-0000-0000-0000-00000000b203', null, '4adf3e6e-4eb0-105d-7843-15e5ccbb6a73', '6dcd6c5f-d4dc-b138-61c7-e62fd4eec037', '6b5dc081-bef0-95a8-8c99-eaa26e08e9c7', v_b3 + make_interval(mins => 270), v_b3 + make_interval(mins => 290), 'done', 1, 0, null, v_b3 + make_interval(mins => 290), 3, 'knockout', 1, 0, 1, $j${"k":"rank","tour":2,"pool":1,"rank":1}$j$::jsonb, $j${"k":"rank","tour":2,"pool":0,"rank":2}$j$::jsonb),
+    ('1bd11d33-eb18-e78c-c170-c3d5c094ccae', '00000000-0000-0000-0000-00000000b203', null, '8dc067c5-107b-bd9c-bdb0-5742b1078c8e', 'd78def35-d39d-bd5a-d590-28af5d21f153', '6dcd6c5f-d4dc-b138-61c7-e62fd4eec037', v_b3 + make_interval(mins => 300), v_b3 + make_interval(mins => 320), 'done', 2, 1, null, v_b3 + make_interval(mins => 320), 3, 'knockout', 1, 1, 0, $j${"k":"winner","tour":3,"bracket":1,"round":0,"slot":0}$j$::jsonb, $j${"k":"winner","tour":3,"bracket":1,"round":0,"slot":1}$j$::jsonb);
+  insert into public.format_proposal_requests (tournament_id, requested_by, status, chosen_index, result) values ('00000000-0000-0000-0000-00000000b203', v_owner, 'done', 0, $j${"interpreted":{"rules":{"pool_count":4,"break_minutes":10,"match_duration_minutes":20,"rounds":{"count":3,"list":[{"type":"pools","qualifiers":2},{"type":"pools","pools":2,"qualifiers":2},{"type":"knockout","brackets":1,"size":4}]}},"notes":["3 tours demandés dans la description"]},"interpreted_violations":[],"accepted":[{"title":"4 poules, 2 poules de qualifiés, puis demi-finales","summary":"16 équipes, 3 tours : 4 poules de 4, puis les 2 premiers de chaque poule se retrouvent en 2 nouvelles poules de 4, puis une élimination directe de 4 équipes (demi-finales et finale).","wish_fit":"full","deviations":[],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":10,"match_duration_minutes":20,"rounds":{"count":3,"list":[{"type":"pools","qualifiers":2},{"type":"pools","pools":2,"qualifiers":2},{"type":"knockout","brackets":1,"size":4}]}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":39,"totalMinutes":330,"budgetMinutes":null,"overrunMinutes":0}},{"title":"4 poules de 4","summary":"Seulement le tour de poules, sans phase finale.","wish_fit":"alternative","deviations":["Pas d'élimination directe : un seul tour de poules."],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":10,"match_duration_minutes":20,"rounds":{"count":1,"list":[{"type":"pools"}]}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":24,"totalMinutes":170,"budgetMinutes":null,"overrunMinutes":0}},{"title":"4 poules, 2 poules de qualifiés, puis demi-finales (matchs plus courts)","summary":"Même format, matchs un peu plus courts pour gagner du temps.","wish_fit":"alternative","deviations":["Matchs de 15 minutes au lieu de 20."],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":10,"match_duration_minutes":15,"rounds":{"count":3,"list":[{"type":"pools","qualifiers":2},{"type":"pools","pools":2,"qualifiers":2},{"type":"knockout","brackets":1,"size":4}]}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":39,"totalMinutes":275,"budgetMinutes":null,"overrunMinutes":0}}],"rejected_count":0,"duplicates":0,"interpretation_omitted":false}$j$::jsonb);
 
-  -- 4. DRAFT: badminton, private, nothing registered, only the wish for the format
-  perform pg_temp.seed_tournament('00000000-0000-0000-0000-00000000b104', 4, v_owner, 'badminton-open-source', 'Badminton Open Source',
-    'badminton', date_trunc('day', v_now) + interval '60 days' + interval '9 hours', 'Halle des Contributeurs', 12, 'draft', false,
-    '4 poules de 3 équipes, 2 sets gagnants à 21 points, 10 minutes de pause entre les matchs, 3 terrains.',
-    '{"pool_count": 4, "format": "round_robin", "break_minutes": 10}'::jsonb, 3, 0, 0, 0, 0, 0);
+  -- 4. Volley du Sprint Planning (volleyball, en cours, 1 tour)
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, venue, capacity, rules, format_description, status, is_public, created_by)
+  select '00000000-0000-0000-0000-00000000b204', 'volley-du-sprint-planning', 'Volley du Sprint Planning', d.id, v_b4 + make_interval(mins => 0), 'Gymnase du Sprint', 8, $j${"pool_count":2,"format":"round_robin","break_minutes":10,"match_duration_minutes":30,"rounds":{"count":1,"list":[{"type":"pools"}]}}$j$::jsonb, '8 équipes en 2 poules de 4, tous contre tous, 2 sets gagnants à 25 points. Un seul tour, en cours.', 'running', true, v_owner
+  from public.disciplines d where d.slug = 'volleyball';
+  insert into public.fields (id, tournament_id, name) values
+    ('04afb0cf-8b9e-5f9a-8c61-dc19fff03b9d', '00000000-0000-0000-0000-00000000b204', 'Terrain 1'),
+    ('78441eb9-07e5-423d-a0b2-5c5b216f01cf', '00000000-0000-0000-0000-00000000b204', 'Terrain 2');
+  insert into public.pools (id, tournament_id, name, position, tour) values
+    ('b2d02719-0dc2-2d44-6a40-ffc5fb5dbea1', '00000000-0000-0000-0000-00000000b204', 'Poule A', 1, 1),
+    ('8c15ffb4-94a6-16eb-2f08-4669f7f29523', '00000000-0000-0000-0000-00000000b204', 'Poule B', 2, 1);
+  insert into public.teams (id, tournament_id, pool_id, pool_position, name, contact_email, status) values
+    ('bfd42395-881a-244f-3fd3-5018bd803682', '00000000-0000-0000-0000-00000000b204', 'b2d02719-0dc2-2d44-6a40-ffc5fb5dbea1', 0, 'Les Lag Spikes', 'equipe13@demo.test', 'accepted'),
+    ('056842d1-6df0-1ad9-d6b4-6487e738b832', '00000000-0000-0000-0000-00000000b204', '8c15ffb4-94a6-16eb-2f08-4669f7f29523', 0, 'Le Cloud Hybride', 'equipe14@demo.test', 'accepted'),
+    ('07847f07-80a1-799e-a49f-241d1f1190e3', '00000000-0000-0000-0000-00000000b204', 'b2d02719-0dc2-2d44-6a40-ffc5fb5dbea1', 1, 'Les Zéros et les Uns', 'equipe15@demo.test', 'accepted'),
+    ('b287af31-bd2d-26f7-4136-252f3e818f63', '00000000-0000-0000-0000-00000000b204', '8c15ffb4-94a6-16eb-2f08-4669f7f29523', 1, 'Wi-Fi Faible, Smash Fort', 'equipe16@demo.test', 'accepted'),
+    ('8ba1c371-ae2c-81cc-aac2-baf3b2096456', '00000000-0000-0000-0000-00000000b204', 'b2d02719-0dc2-2d44-6a40-ffc5fb5dbea1', 2, 'Les Block-Chaînes', 'equipe1@demo.test', 'accepted'),
+    ('e1daa227-dc0e-d253-4b66-ec19a5817029', '00000000-0000-0000-0000-00000000b204', '8c15ffb4-94a6-16eb-2f08-4669f7f29523', 2, 'Ace as a Service', 'equipe2@demo.test', 'accepted'),
+    ('a0cbb5c5-dd43-e9b3-07c3-7e694813ef94', '00000000-0000-0000-0000-00000000b204', 'b2d02719-0dc2-2d44-6a40-ffc5fb5dbea1', 3, 'Les Passeurs de Paquets', 'equipe3@demo.test', 'accepted'),
+    ('d2bfa168-1a73-c07b-afe4-b998d93bc6ac', '00000000-0000-0000-0000-00000000b204', '8c15ffb4-94a6-16eb-2f08-4669f7f29523', 3, 'Les Libéros Linux', 'equipe4@demo.test', 'accepted');
+  insert into public.matches (id, tournament_id, pool_id, field_id, team_a, team_b, starts_at, ends_at, status, score_a, score_b, set_scores, finished_at, tour, stage, bracket, round_no, slot, source_a, source_b) values
+    ('21f11082-82ea-7833-adc1-8a6033ff132e', '00000000-0000-0000-0000-00000000b204', 'b2d02719-0dc2-2d44-6a40-ffc5fb5dbea1', '04afb0cf-8b9e-5f9a-8c61-dc19fff03b9d', 'bfd42395-881a-244f-3fd3-5018bd803682', 'a0cbb5c5-dd43-e9b3-07c3-7e694813ef94', v_b4 + make_interval(mins => 0), v_b4 + make_interval(mins => 30), 'done', 2, 0, $j$[[25,19],[25,8]]$j$::jsonb, v_b4 + make_interval(mins => 30), 1, 'pool', null, null, null, null, null),
+    ('49a29626-4415-25b2-ce7b-f38c9563a6c9', '00000000-0000-0000-0000-00000000b204', 'b2d02719-0dc2-2d44-6a40-ffc5fb5dbea1', '78441eb9-07e5-423d-a0b2-5c5b216f01cf', '07847f07-80a1-799e-a49f-241d1f1190e3', '8ba1c371-ae2c-81cc-aac2-baf3b2096456', v_b4 + make_interval(mins => 0), v_b4 + make_interval(mins => 30), 'done', 2, 0, $j$[[25,18],[25,19]]$j$::jsonb, v_b4 + make_interval(mins => 30), 1, 'pool', null, null, null, null, null),
+    ('75d978dd-9874-0ac1-51e1-efdd81caf5d0', '00000000-0000-0000-0000-00000000b204', '8c15ffb4-94a6-16eb-2f08-4669f7f29523', '04afb0cf-8b9e-5f9a-8c61-dc19fff03b9d', '056842d1-6df0-1ad9-d6b4-6487e738b832', 'd2bfa168-1a73-c07b-afe4-b998d93bc6ac', v_b4 + make_interval(mins => 40), v_b4 + make_interval(mins => 70), 'done', 2, 1, $j$[[25,15],[16,25],[15,8]]$j$::jsonb, v_b4 + make_interval(mins => 70), 1, 'pool', null, null, null, null, null),
+    ('7c2c6f2d-6949-5265-34bb-8df68dd34221', '00000000-0000-0000-0000-00000000b204', '8c15ffb4-94a6-16eb-2f08-4669f7f29523', '78441eb9-07e5-423d-a0b2-5c5b216f01cf', 'b287af31-bd2d-26f7-4136-252f3e818f63', 'e1daa227-dc0e-d253-4b66-ec19a5817029', v_b4 + make_interval(mins => 40), v_b4 + make_interval(mins => 70), 'done', 2, 0, $j$[[25,16],[25,19]]$j$::jsonb, v_b4 + make_interval(mins => 70), 1, 'pool', null, null, null, null, null),
+    ('b9ec7d09-e574-b89a-f850-310d8154ba35', '00000000-0000-0000-0000-00000000b204', 'b2d02719-0dc2-2d44-6a40-ffc5fb5dbea1', '04afb0cf-8b9e-5f9a-8c61-dc19fff03b9d', 'bfd42395-881a-244f-3fd3-5018bd803682', '8ba1c371-ae2c-81cc-aac2-baf3b2096456', v_b4 + make_interval(mins => 80), v_b4 + make_interval(mins => 110), 'done', 2, 0, $j$[[25,11],[25,14]]$j$::jsonb, v_b4 + make_interval(mins => 110), 1, 'pool', null, null, null, null, null),
+    ('e8bd2d57-420e-59c8-3d83-1e7ed9379e6b', '00000000-0000-0000-0000-00000000b204', 'b2d02719-0dc2-2d44-6a40-ffc5fb5dbea1', '78441eb9-07e5-423d-a0b2-5c5b216f01cf', 'a0cbb5c5-dd43-e9b3-07c3-7e694813ef94', '07847f07-80a1-799e-a49f-241d1f1190e3', v_b4 + make_interval(mins => 80), v_b4 + make_interval(mins => 110), 'done', 0, 2, $j$[[10,25],[13,25]]$j$::jsonb, v_b4 + make_interval(mins => 110), 1, 'pool', null, null, null, null, null),
+    ('c9fbe586-e46a-c3e5-178d-0b1f1d10a866', '00000000-0000-0000-0000-00000000b204', '8c15ffb4-94a6-16eb-2f08-4669f7f29523', '04afb0cf-8b9e-5f9a-8c61-dc19fff03b9d', '056842d1-6df0-1ad9-d6b4-6487e738b832', 'e1daa227-dc0e-d253-4b66-ec19a5817029', v_b4 + make_interval(mins => 120), v_b4 + make_interval(mins => 150), 'in_progress', 1, 0, $j$[[25,21]]$j$::jsonb, null, 1, 'pool', null, null, null, null, null),
+    ('787a1621-32c8-a424-5f9b-8fe713bd5ca2', '00000000-0000-0000-0000-00000000b204', '8c15ffb4-94a6-16eb-2f08-4669f7f29523', '78441eb9-07e5-423d-a0b2-5c5b216f01cf', 'd2bfa168-1a73-c07b-afe4-b998d93bc6ac', 'b287af31-bd2d-26f7-4136-252f3e818f63', v_b4 + make_interval(mins => 120), v_b4 + make_interval(mins => 150), 'in_progress', 0, 1, $j$[[19,25]]$j$::jsonb, null, 1, 'pool', null, null, null, null, null),
+    ('f5c4c271-b8b4-51fe-b31a-0a07ffe7340c', '00000000-0000-0000-0000-00000000b204', 'b2d02719-0dc2-2d44-6a40-ffc5fb5dbea1', '04afb0cf-8b9e-5f9a-8c61-dc19fff03b9d', 'bfd42395-881a-244f-3fd3-5018bd803682', '07847f07-80a1-799e-a49f-241d1f1190e3', v_b4 + make_interval(mins => 160), v_b4 + make_interval(mins => 190), 'scheduled', null, null, null, null, 1, 'pool', null, null, null, null, null),
+    ('bee36e5f-8b33-867d-bff3-23aa6deb0bd0', '00000000-0000-0000-0000-00000000b204', 'b2d02719-0dc2-2d44-6a40-ffc5fb5dbea1', '78441eb9-07e5-423d-a0b2-5c5b216f01cf', '8ba1c371-ae2c-81cc-aac2-baf3b2096456', 'a0cbb5c5-dd43-e9b3-07c3-7e694813ef94', v_b4 + make_interval(mins => 160), v_b4 + make_interval(mins => 190), 'scheduled', null, null, null, null, 1, 'pool', null, null, null, null, null),
+    ('536deda0-d03f-f59e-36dc-60dcca426064', '00000000-0000-0000-0000-00000000b204', '8c15ffb4-94a6-16eb-2f08-4669f7f29523', '04afb0cf-8b9e-5f9a-8c61-dc19fff03b9d', '056842d1-6df0-1ad9-d6b4-6487e738b832', 'b287af31-bd2d-26f7-4136-252f3e818f63', v_b4 + make_interval(mins => 200), v_b4 + make_interval(mins => 230), 'scheduled', null, null, null, null, 1, 'pool', null, null, null, null, null),
+    ('e38be6a9-8e83-82ac-6b9d-a2a227c226a5', '00000000-0000-0000-0000-00000000b204', '8c15ffb4-94a6-16eb-2f08-4669f7f29523', '78441eb9-07e5-423d-a0b2-5c5b216f01cf', 'e1daa227-dc0e-d253-4b66-ec19a5817029', 'd2bfa168-1a73-c07b-afe4-b998d93bc6ac', v_b4 + make_interval(mins => 200), v_b4 + make_interval(mins => 230), 'scheduled', null, null, null, null, 1, 'pool', null, null, null, null, null);
+  insert into public.format_proposal_requests (tournament_id, requested_by, status, chosen_index, result) values ('00000000-0000-0000-0000-00000000b204', v_owner, 'done', 0, $j${"interpreted":{"rules":{"pool_count":2,"break_minutes":10,"match_duration_minutes":30,"rounds":{"count":1,"list":[{"type":"pools"}]}},"notes":["1 tour demandé dans la description"]},"interpreted_violations":[],"accepted":[{"title":"2 poules de 4","summary":"8 équipes en 2 poules de 4, tous contre tous, 2 sets gagnants à 25 points. Un seul tour, en cours.","wish_fit":"full","deviations":[],"adjustments":[],"overrides":{"pool_count":2,"break_minutes":10,"match_duration_minutes":30,"rounds":{"count":1,"list":[{"type":"pools"}]}},"feasibility":{"teams":8,"poolSizes":[4,4],"matchCount":12,"totalMinutes":230,"budgetMinutes":null,"overrunMinutes":0}},{"title":"1 poule unique","summary":"Une seule poule de 8 équipes, tout le monde rencontre tout le monde.","wish_fit":"alternative","deviations":["Une poule au lieu de 2 : beaucoup plus de matchs."],"adjustments":[],"overrides":{"pool_count":1,"break_minutes":10,"match_duration_minutes":30,"rounds":{"count":1,"list":[{"type":"pools"}]}},"feasibility":{"teams":8,"poolSizes":[8],"matchCount":28,"totalMinutes":550,"budgetMinutes":null,"overrunMinutes":0}},{"title":"2 poules de 4 (matchs plus courts)","summary":"Même format, matchs un peu plus courts pour gagner du temps.","wish_fit":"alternative","deviations":["Matchs de 25 minutes au lieu de 30."],"adjustments":[],"overrides":{"pool_count":2,"break_minutes":10,"match_duration_minutes":25,"rounds":{"count":1,"list":[{"type":"pools"}]}},"feasibility":{"teams":8,"poolSizes":[4,4],"matchCount":12,"totalMinutes":200,"budgetMinutes":null,"overrunMinutes":0}}],"rejected_count":0,"duplicates":0,"interpretation_omitted":false}$j$::jsonb);
 
-  -- 5. FINISHED: volleyball, 8 teams, 2 pools of 4, points of every set recorded (point-based tie-breakers work)
-  perform pg_temp.seed_tournament('00000000-0000-0000-0000-00000000b105', 5, v_owner, 'volley-des-developpeurs', 'Volley des Développeurs',
-    'volleyball', date_trunc('day', v_now) - interval '20 days' + interval '9 hours', 'Gymnase du Sprint', 8, 'done', true,
-    '2 poules de 4 équipes, tous contre tous, 2 sets gagnants à 25 points (15 au set décisif), 3 points la victoire.',
-    '{"pool_count": 2, "format": "round_robin", "break_minutes": 10}'::jsonb, 2, 2, 8, 8, 0, 0);
-  perform pg_temp.seed_schedule('00000000-0000-0000-0000-00000000b105', date_trunc('day', v_now) - interval '20 days' + interval '9 hours', 30, 10);
-  perform pg_temp.seed_play('00000000-0000-0000-0000-00000000b105', 'volleyball', 'all');
+  -- 5. Le Tournoi du Pull Request (basketball-3x3, en cours, 2 tours)
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, venue, capacity, rules, format_description, status, is_public, created_by)
+  select '00000000-0000-0000-0000-00000000b205', 'tournoi-du-pull-request', 'Le Tournoi du Pull Request', d.id, v_b5 + make_interval(mins => 0), 'Playground du Serveur', 16, $j${"pool_count":4,"format":"round_robin","break_minutes":5,"match_duration_minutes":15,"rounds":{"count":2,"list":[{"type":"pools","qualifiers":2},{"type":"knockout","brackets":1,"size":8}]},"scoring":{"points_to_win":21}}$j$::jsonb, '16 équipes en 4 poules de 4, puis une élimination directe de 8 équipes : les quarts de finale sont en cours, les demi-finales et la finale attendent leurs équipes.', 'running', true, v_owner
+  from public.disciplines d where d.slug = 'basketball-3x3';
+  insert into public.fields (id, tournament_id, name) values
+    ('c44feaae-57e0-6fb5-24f5-3118ed874813', '00000000-0000-0000-0000-00000000b205', 'Terrain 1'),
+    ('d5b18735-c96e-115f-6141-e116fb610d81', '00000000-0000-0000-0000-00000000b205', 'Terrain 2'),
+    ('63763ff2-6b87-c233-ac1a-f3ff2dc7339d', '00000000-0000-0000-0000-00000000b205', 'Terrain 3'),
+    ('c2d521c3-6447-8f3d-77a2-430e034cce45', '00000000-0000-0000-0000-00000000b205', 'Terrain 4');
+  insert into public.pools (id, tournament_id, name, position, tour) values
+    ('4e5a585d-787d-082c-8794-e21b7cb65948', '00000000-0000-0000-0000-00000000b205', 'Poule A', 1, 1),
+    ('a2b7b8cd-7937-1919-204d-6d6bab408757', '00000000-0000-0000-0000-00000000b205', 'Poule B', 2, 1),
+    ('640684c5-00e0-2652-f28a-be43e9737371', '00000000-0000-0000-0000-00000000b205', 'Poule C', 3, 1),
+    ('18f1ffda-1288-4dea-002f-2bbaaebc8ed0', '00000000-0000-0000-0000-00000000b205', 'Poule D', 4, 1);
+  insert into public.teams (id, tournament_id, pool_id, pool_position, name, contact_email, status) values
+    ('e95e5429-4686-92b3-846f-4319bfef6ff3', '00000000-0000-0000-0000-00000000b205', '4e5a585d-787d-082c-8794-e21b7cb65948', 0, 'Wi-Fi Faible, Smash Fort', 'equipe16@demo.test', 'accepted'),
+    ('9b23546a-30b1-57d3-25fc-82560b7b3de6', '00000000-0000-0000-0000-00000000b205', 'a2b7b8cd-7937-1919-204d-6d6bab408757', 0, 'Les Block-Chaînes', 'equipe1@demo.test', 'accepted'),
+    ('08cee76f-7be3-19c7-0f23-aadccaf511ec', '00000000-0000-0000-0000-00000000b205', '640684c5-00e0-2652-f28a-be43e9737371', 0, 'Ace as a Service', 'equipe2@demo.test', 'accepted'),
+    ('e7b0c11a-0f7c-3002-622c-b5f1f0ee1f89', '00000000-0000-0000-0000-00000000b205', '18f1ffda-1288-4dea-002f-2bbaaebc8ed0', 0, 'Les Passeurs de Paquets', 'equipe3@demo.test', 'accepted'),
+    ('43e61fd1-8966-7075-0933-9afdb1064536', '00000000-0000-0000-0000-00000000b205', '4e5a585d-787d-082c-8794-e21b7cb65948', 1, 'Les Libéros Linux', 'equipe4@demo.test', 'accepted'),
+    ('2d17a344-7cae-00fa-34ae-0688657e3a97', '00000000-0000-0000-0000-00000000b205', 'a2b7b8cd-7937-1919-204d-6d6bab408757', 1, 'Attaque DDoS', 'equipe5@demo.test', 'accepted'),
+    ('242397ce-9066-95a4-2726-caa5540c5ab8', '00000000-0000-0000-0000-00000000b205', '640684c5-00e0-2652-f28a-be43e9737371', 1, 'Git Push --Force', 'equipe6@demo.test', 'accepted'),
+    ('defd88b9-60a9-a4cd-852a-f342fa6cd8ef', '00000000-0000-0000-0000-00000000b205', '18f1ffda-1288-4dea-002f-2bbaaebc8ed0', 1, 'Les 404 Introuvables', 'equipe7@demo.test', 'accepted'),
+    ('9d182ce1-3ec2-1fbd-ed14-11c3886dfaaf', '00000000-0000-0000-0000-00000000b205', '4e5a585d-787d-082c-8794-e21b7cb65948', 2, 'Les Débogueurs Anonymes', 'equipe8@demo.test', 'accepted'),
+    ('7e9c329d-46de-ce1f-17dc-aee9e83838d6', '00000000-0000-0000-0000-00000000b205', 'a2b7b8cd-7937-1919-204d-6d6bab408757', 2, 'Ctrl+Alt+Smash', 'equipe9@demo.test', 'accepted'),
+    ('c681539c-17ac-124a-827f-3b030e6e2853', '00000000-0000-0000-0000-00000000b205', '640684c5-00e0-2652-f28a-be43e9737371', 2, 'Les Pare-Feu Percés', 'equipe10@demo.test', 'accepted'),
+    ('0a929753-3f67-1cea-e8e2-64413a8e2b2b', '00000000-0000-0000-0000-00000000b205', '18f1ffda-1288-4dea-002f-2bbaaebc8ed0', 2, 'Les Smash-Cookies', 'equipe11@demo.test', 'accepted'),
+    ('78077163-1a8c-4304-09e9-b9429500dfde', '00000000-0000-0000-0000-00000000b205', '4e5a585d-787d-082c-8794-e21b7cb65948', 3, 'Les Mots de Passe 123456', 'equipe12@demo.test', 'accepted'),
+    ('ed73628b-1276-a333-8075-bcd01bba8bd6', '00000000-0000-0000-0000-00000000b205', 'a2b7b8cd-7937-1919-204d-6d6bab408757', 3, 'Les Lag Spikes', 'equipe13@demo.test', 'accepted'),
+    ('94bc7b6a-1eab-c6c9-51f8-0e24ade9abe9', '00000000-0000-0000-0000-00000000b205', '640684c5-00e0-2652-f28a-be43e9737371', 3, 'Le Cloud Hybride', 'equipe14@demo.test', 'accepted'),
+    ('9f2b3a13-03fa-197b-be73-ccefb2794d07', '00000000-0000-0000-0000-00000000b205', '18f1ffda-1288-4dea-002f-2bbaaebc8ed0', 3, 'Les Zéros et les Uns', 'equipe15@demo.test', 'accepted');
+  insert into public.matches (id, tournament_id, pool_id, field_id, team_a, team_b, starts_at, ends_at, status, score_a, score_b, set_scores, finished_at, tour, stage, bracket, round_no, slot, source_a, source_b) values
+    ('76e3c01a-30a9-4c96-0e98-975d427a65ea', '00000000-0000-0000-0000-00000000b205', '4e5a585d-787d-082c-8794-e21b7cb65948', 'c44feaae-57e0-6fb5-24f5-3118ed874813', 'e95e5429-4686-92b3-846f-4319bfef6ff3', '78077163-1a8c-4304-09e9-b9429500dfde', v_b5 + make_interval(mins => 0), v_b5 + make_interval(mins => 15), 'done', 21, 7, null, v_b5 + make_interval(mins => 15), 1, 'pool', null, null, null, null, null),
+    ('8d8e6fea-8bd4-35f7-3ea4-c12ff64726ab', '00000000-0000-0000-0000-00000000b205', '4e5a585d-787d-082c-8794-e21b7cb65948', 'd5b18735-c96e-115f-6141-e116fb610d81', '43e61fd1-8966-7075-0933-9afdb1064536', '9d182ce1-3ec2-1fbd-ed14-11c3886dfaaf', v_b5 + make_interval(mins => 0), v_b5 + make_interval(mins => 15), 'done', 21, 12, null, v_b5 + make_interval(mins => 15), 1, 'pool', null, null, null, null, null),
+    ('f05a0fd1-cc21-dfec-3fb2-4cae3c098376', '00000000-0000-0000-0000-00000000b205', 'a2b7b8cd-7937-1919-204d-6d6bab408757', '63763ff2-6b87-c233-ac1a-f3ff2dc7339d', '9b23546a-30b1-57d3-25fc-82560b7b3de6', 'ed73628b-1276-a333-8075-bcd01bba8bd6', v_b5 + make_interval(mins => 0), v_b5 + make_interval(mins => 15), 'done', 21, 17, null, v_b5 + make_interval(mins => 15), 1, 'pool', null, null, null, null, null),
+    ('53e950dc-d9b7-c663-abc9-baea52a518b9', '00000000-0000-0000-0000-00000000b205', 'a2b7b8cd-7937-1919-204d-6d6bab408757', 'c2d521c3-6447-8f3d-77a2-430e034cce45', '2d17a344-7cae-00fa-34ae-0688657e3a97', '7e9c329d-46de-ce1f-17dc-aee9e83838d6', v_b5 + make_interval(mins => 0), v_b5 + make_interval(mins => 15), 'done', 21, 19, null, v_b5 + make_interval(mins => 15), 1, 'pool', null, null, null, null, null),
+    ('f2d25f15-2596-11c8-b462-b6856ac77d3c', '00000000-0000-0000-0000-00000000b205', '640684c5-00e0-2652-f28a-be43e9737371', 'c44feaae-57e0-6fb5-24f5-3118ed874813', '08cee76f-7be3-19c7-0f23-aadccaf511ec', '94bc7b6a-1eab-c6c9-51f8-0e24ade9abe9', v_b5 + make_interval(mins => 20), v_b5 + make_interval(mins => 35), 'done', 21, 19, null, v_b5 + make_interval(mins => 35), 1, 'pool', null, null, null, null, null),
+    ('b3136bb0-303e-6b9c-1e02-f639fe4ed710', '00000000-0000-0000-0000-00000000b205', '640684c5-00e0-2652-f28a-be43e9737371', 'd5b18735-c96e-115f-6141-e116fb610d81', '242397ce-9066-95a4-2726-caa5540c5ab8', 'c681539c-17ac-124a-827f-3b030e6e2853', v_b5 + make_interval(mins => 20), v_b5 + make_interval(mins => 35), 'done', 21, 18, null, v_b5 + make_interval(mins => 35), 1, 'pool', null, null, null, null, null),
+    ('6c80e814-aa16-40be-ca14-e5d0ad2b055a', '00000000-0000-0000-0000-00000000b205', '18f1ffda-1288-4dea-002f-2bbaaebc8ed0', '63763ff2-6b87-c233-ac1a-f3ff2dc7339d', 'e7b0c11a-0f7c-3002-622c-b5f1f0ee1f89', '9f2b3a13-03fa-197b-be73-ccefb2794d07', v_b5 + make_interval(mins => 20), v_b5 + make_interval(mins => 35), 'done', 21, 17, null, v_b5 + make_interval(mins => 35), 1, 'pool', null, null, null, null, null),
+    ('daed2fa2-eaec-aa1f-ca2b-4d3fd60df340', '00000000-0000-0000-0000-00000000b205', '18f1ffda-1288-4dea-002f-2bbaaebc8ed0', 'c2d521c3-6447-8f3d-77a2-430e034cce45', 'defd88b9-60a9-a4cd-852a-f342fa6cd8ef', '0a929753-3f67-1cea-e8e2-64413a8e2b2b', v_b5 + make_interval(mins => 20), v_b5 + make_interval(mins => 35), 'done', 21, 14, null, v_b5 + make_interval(mins => 35), 1, 'pool', null, null, null, null, null),
+    ('173cc508-5fbe-89a6-7a50-6cbe14609caa', '00000000-0000-0000-0000-00000000b205', 'a2b7b8cd-7937-1919-204d-6d6bab408757', '63763ff2-6b87-c233-ac1a-f3ff2dc7339d', '9b23546a-30b1-57d3-25fc-82560b7b3de6', '7e9c329d-46de-ce1f-17dc-aee9e83838d6', v_b5 + make_interval(mins => 40), v_b5 + make_interval(mins => 55), 'done', 21, 12, null, v_b5 + make_interval(mins => 55), 1, 'pool', null, null, null, null, null),
+    ('7159f117-1064-0b03-d0c9-bc848c44296d', '00000000-0000-0000-0000-00000000b205', 'a2b7b8cd-7937-1919-204d-6d6bab408757', 'c2d521c3-6447-8f3d-77a2-430e034cce45', 'ed73628b-1276-a333-8075-bcd01bba8bd6', '2d17a344-7cae-00fa-34ae-0688657e3a97', v_b5 + make_interval(mins => 40), v_b5 + make_interval(mins => 55), 'done', 19, 21, null, v_b5 + make_interval(mins => 55), 1, 'pool', null, null, null, null, null),
+    ('b07ab114-8f4e-8075-69c8-c1a3fd23949f', '00000000-0000-0000-0000-00000000b205', '4e5a585d-787d-082c-8794-e21b7cb65948', 'c44feaae-57e0-6fb5-24f5-3118ed874813', 'e95e5429-4686-92b3-846f-4319bfef6ff3', '9d182ce1-3ec2-1fbd-ed14-11c3886dfaaf', v_b5 + make_interval(mins => 40), v_b5 + make_interval(mins => 55), 'done', 21, 18, null, v_b5 + make_interval(mins => 55), 1, 'pool', null, null, null, null, null),
+    ('121eede4-b819-7db4-c430-df6a327cf1e3', '00000000-0000-0000-0000-00000000b205', '4e5a585d-787d-082c-8794-e21b7cb65948', 'd5b18735-c96e-115f-6141-e116fb610d81', '78077163-1a8c-4304-09e9-b9429500dfde', '43e61fd1-8966-7075-0933-9afdb1064536', v_b5 + make_interval(mins => 40), v_b5 + make_interval(mins => 55), 'done', 17, 21, null, v_b5 + make_interval(mins => 55), 1, 'pool', null, null, null, null, null),
+    ('4e1dc821-d246-76c8-1caa-a8983a09599f', '00000000-0000-0000-0000-00000000b205', '640684c5-00e0-2652-f28a-be43e9737371', 'c44feaae-57e0-6fb5-24f5-3118ed874813', '08cee76f-7be3-19c7-0f23-aadccaf511ec', 'c681539c-17ac-124a-827f-3b030e6e2853', v_b5 + make_interval(mins => 60), v_b5 + make_interval(mins => 75), 'done', 21, 16, null, v_b5 + make_interval(mins => 75), 1, 'pool', null, null, null, null, null),
+    ('d74a24a0-2aa7-b6e0-f216-46628d8b9e19', '00000000-0000-0000-0000-00000000b205', '640684c5-00e0-2652-f28a-be43e9737371', 'd5b18735-c96e-115f-6141-e116fb610d81', '94bc7b6a-1eab-c6c9-51f8-0e24ade9abe9', '242397ce-9066-95a4-2726-caa5540c5ab8', v_b5 + make_interval(mins => 60), v_b5 + make_interval(mins => 75), 'done', 13, 21, null, v_b5 + make_interval(mins => 75), 1, 'pool', null, null, null, null, null),
+    ('9ef84378-2f7a-f14a-84e9-93aa7c50c142', '00000000-0000-0000-0000-00000000b205', '18f1ffda-1288-4dea-002f-2bbaaebc8ed0', '63763ff2-6b87-c233-ac1a-f3ff2dc7339d', 'e7b0c11a-0f7c-3002-622c-b5f1f0ee1f89', '0a929753-3f67-1cea-e8e2-64413a8e2b2b', v_b5 + make_interval(mins => 60), v_b5 + make_interval(mins => 75), 'done', 21, 7, null, v_b5 + make_interval(mins => 75), 1, 'pool', null, null, null, null, null),
+    ('9a5caed1-f38c-3d07-ba4f-891e8f3198ca', '00000000-0000-0000-0000-00000000b205', '18f1ffda-1288-4dea-002f-2bbaaebc8ed0', 'c2d521c3-6447-8f3d-77a2-430e034cce45', '9f2b3a13-03fa-197b-be73-ccefb2794d07', 'defd88b9-60a9-a4cd-852a-f342fa6cd8ef', v_b5 + make_interval(mins => 60), v_b5 + make_interval(mins => 75), 'done', 16, 21, null, v_b5 + make_interval(mins => 75), 1, 'pool', null, null, null, null, null),
+    ('79b053f2-2d20-807a-7fb5-4a793fa3ff6b', '00000000-0000-0000-0000-00000000b205', '4e5a585d-787d-082c-8794-e21b7cb65948', 'c44feaae-57e0-6fb5-24f5-3118ed874813', 'e95e5429-4686-92b3-846f-4319bfef6ff3', '43e61fd1-8966-7075-0933-9afdb1064536', v_b5 + make_interval(mins => 80), v_b5 + make_interval(mins => 95), 'done', 21, 15, null, v_b5 + make_interval(mins => 95), 1, 'pool', null, null, null, null, null),
+    ('24a77e80-52d9-1d28-e8ee-6f5154c61ef3', '00000000-0000-0000-0000-00000000b205', '4e5a585d-787d-082c-8794-e21b7cb65948', 'd5b18735-c96e-115f-6141-e116fb610d81', '9d182ce1-3ec2-1fbd-ed14-11c3886dfaaf', '78077163-1a8c-4304-09e9-b9429500dfde', v_b5 + make_interval(mins => 80), v_b5 + make_interval(mins => 95), 'done', 21, 14, null, v_b5 + make_interval(mins => 95), 1, 'pool', null, null, null, null, null),
+    ('cbb9931d-5d9e-8c00-cecb-cd99201f7536', '00000000-0000-0000-0000-00000000b205', 'a2b7b8cd-7937-1919-204d-6d6bab408757', '63763ff2-6b87-c233-ac1a-f3ff2dc7339d', '9b23546a-30b1-57d3-25fc-82560b7b3de6', '2d17a344-7cae-00fa-34ae-0688657e3a97', v_b5 + make_interval(mins => 80), v_b5 + make_interval(mins => 95), 'done', 21, 14, null, v_b5 + make_interval(mins => 95), 1, 'pool', null, null, null, null, null),
+    ('4ae1c41b-8cbd-f115-bab7-16cf4a6ae040', '00000000-0000-0000-0000-00000000b205', 'a2b7b8cd-7937-1919-204d-6d6bab408757', 'c2d521c3-6447-8f3d-77a2-430e034cce45', '7e9c329d-46de-ce1f-17dc-aee9e83838d6', 'ed73628b-1276-a333-8075-bcd01bba8bd6', v_b5 + make_interval(mins => 80), v_b5 + make_interval(mins => 95), 'done', 21, 16, null, v_b5 + make_interval(mins => 95), 1, 'pool', null, null, null, null, null),
+    ('3f516420-65c7-1578-2a5a-2652979470c1', '00000000-0000-0000-0000-00000000b205', '640684c5-00e0-2652-f28a-be43e9737371', 'c44feaae-57e0-6fb5-24f5-3118ed874813', '08cee76f-7be3-19c7-0f23-aadccaf511ec', '242397ce-9066-95a4-2726-caa5540c5ab8', v_b5 + make_interval(mins => 100), v_b5 + make_interval(mins => 115), 'done', 21, 17, null, v_b5 + make_interval(mins => 115), 1, 'pool', null, null, null, null, null),
+    ('c65773b2-af86-ef9a-67ed-474c5a8771dc', '00000000-0000-0000-0000-00000000b205', '640684c5-00e0-2652-f28a-be43e9737371', 'd5b18735-c96e-115f-6141-e116fb610d81', 'c681539c-17ac-124a-827f-3b030e6e2853', '94bc7b6a-1eab-c6c9-51f8-0e24ade9abe9', v_b5 + make_interval(mins => 100), v_b5 + make_interval(mins => 115), 'done', 21, 9, null, v_b5 + make_interval(mins => 115), 1, 'pool', null, null, null, null, null),
+    ('0700c164-18a7-fc22-82c4-2d5032858085', '00000000-0000-0000-0000-00000000b205', '18f1ffda-1288-4dea-002f-2bbaaebc8ed0', '63763ff2-6b87-c233-ac1a-f3ff2dc7339d', 'e7b0c11a-0f7c-3002-622c-b5f1f0ee1f89', 'defd88b9-60a9-a4cd-852a-f342fa6cd8ef', v_b5 + make_interval(mins => 100), v_b5 + make_interval(mins => 115), 'done', 21, 9, null, v_b5 + make_interval(mins => 115), 1, 'pool', null, null, null, null, null),
+    ('9c495abe-0393-77b3-dcf9-867afa714c9d', '00000000-0000-0000-0000-00000000b205', '18f1ffda-1288-4dea-002f-2bbaaebc8ed0', 'c2d521c3-6447-8f3d-77a2-430e034cce45', '0a929753-3f67-1cea-e8e2-64413a8e2b2b', '9f2b3a13-03fa-197b-be73-ccefb2794d07', v_b5 + make_interval(mins => 100), v_b5 + make_interval(mins => 115), 'done', 21, 15, null, v_b5 + make_interval(mins => 115), 1, 'pool', null, null, null, null, null),
+    ('70bad803-97f0-76e0-d3c0-1a01811340d9', '00000000-0000-0000-0000-00000000b205', null, 'c44feaae-57e0-6fb5-24f5-3118ed874813', 'e95e5429-4686-92b3-846f-4319bfef6ff3', 'defd88b9-60a9-a4cd-852a-f342fa6cd8ef', v_b5 + make_interval(mins => 120), v_b5 + make_interval(mins => 135), 'in_progress', 10, 9, null, null, 2, 'knockout', 1, 0, 0, $j${"k":"rank","tour":1,"pool":0,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":3,"rank":2}$j$::jsonb),
+    ('fd46bcaf-13ab-d058-0d92-1f464ac7e70a', '00000000-0000-0000-0000-00000000b205', null, 'd5b18735-c96e-115f-6141-e116fb610d81', 'e7b0c11a-0f7c-3002-622c-b5f1f0ee1f89', '43e61fd1-8966-7075-0933-9afdb1064536', v_b5 + make_interval(mins => 120), v_b5 + make_interval(mins => 135), 'in_progress', 10, 5, null, null, 2, 'knockout', 1, 0, 1, $j${"k":"rank","tour":1,"pool":3,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":0,"rank":2}$j$::jsonb),
+    ('ec6da80d-b2d7-91b4-eb90-8da641fc041a', '00000000-0000-0000-0000-00000000b205', null, '63763ff2-6b87-c233-ac1a-f3ff2dc7339d', '9b23546a-30b1-57d3-25fc-82560b7b3de6', '242397ce-9066-95a4-2726-caa5540c5ab8', v_b5 + make_interval(mins => 120), v_b5 + make_interval(mins => 135), 'in_progress', 10, 4, null, null, 2, 'knockout', 1, 0, 2, $j${"k":"rank","tour":1,"pool":1,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":2,"rank":2}$j$::jsonb),
+    ('11cc0de1-448a-dda6-38f8-e584aaa6c199', '00000000-0000-0000-0000-00000000b205', null, 'c2d521c3-6447-8f3d-77a2-430e034cce45', '08cee76f-7be3-19c7-0f23-aadccaf511ec', '2d17a344-7cae-00fa-34ae-0688657e3a97', v_b5 + make_interval(mins => 120), v_b5 + make_interval(mins => 135), 'in_progress', 10, 9, null, null, 2, 'knockout', 1, 0, 3, $j${"k":"rank","tour":1,"pool":2,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":1,"rank":2}$j$::jsonb),
+    ('1f9c09f4-c37f-d442-5851-d34f4d545173', '00000000-0000-0000-0000-00000000b205', null, 'c44feaae-57e0-6fb5-24f5-3118ed874813', null, null, v_b5 + make_interval(mins => 140), v_b5 + make_interval(mins => 155), 'scheduled', null, null, null, null, 2, 'knockout', 1, 1, 0, $j${"k":"winner","tour":2,"bracket":1,"round":0,"slot":0}$j$::jsonb, $j${"k":"winner","tour":2,"bracket":1,"round":0,"slot":1}$j$::jsonb),
+    ('355cbb40-5820-26c5-e564-e144b96ed563', '00000000-0000-0000-0000-00000000b205', null, 'd5b18735-c96e-115f-6141-e116fb610d81', null, null, v_b5 + make_interval(mins => 140), v_b5 + make_interval(mins => 155), 'scheduled', null, null, null, null, 2, 'knockout', 1, 1, 1, $j${"k":"winner","tour":2,"bracket":1,"round":0,"slot":2}$j$::jsonb, $j${"k":"winner","tour":2,"bracket":1,"round":0,"slot":3}$j$::jsonb),
+    ('a090ecd0-f79e-7fa0-e532-ed625bb1df6a', '00000000-0000-0000-0000-00000000b205', null, 'c44feaae-57e0-6fb5-24f5-3118ed874813', null, null, v_b5 + make_interval(mins => 160), v_b5 + make_interval(mins => 175), 'scheduled', null, null, null, null, 2, 'knockout', 1, 2, 0, $j${"k":"winner","tour":2,"bracket":1,"round":1,"slot":0}$j$::jsonb, $j${"k":"winner","tour":2,"bracket":1,"round":1,"slot":1}$j$::jsonb);
+  insert into public.format_proposal_requests (tournament_id, requested_by, status, chosen_index, result) values ('00000000-0000-0000-0000-00000000b205', v_owner, 'done', 0, $j${"interpreted":{"rules":{"pool_count":4,"break_minutes":5,"match_duration_minutes":15,"rounds":{"count":2,"list":[{"type":"pools","qualifiers":2},{"type":"knockout","brackets":1,"size":8}]},"scoring":{"points_to_win":21}},"notes":["2 tours demandés dans la description"]},"interpreted_violations":[],"accepted":[{"title":"4 poules de 4 puis tableau final de 8","summary":"16 équipes en 4 poules de 4, puis une élimination directe de 8 équipes : les quarts de finale sont en cours, les demi-finales et la finale attendent leurs équipes.","wish_fit":"full","deviations":[],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":5,"match_duration_minutes":15,"rounds":{"count":2,"list":[{"type":"pools","qualifiers":2},{"type":"knockout","brackets":1,"size":8}]},"scoring":{"points_to_win":21}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":31,"totalMinutes":180,"budgetMinutes":null,"overrunMinutes":0}},{"title":"4 poules de 4","summary":"Seulement le tour de poules, sans phase finale.","wish_fit":"alternative","deviations":["Pas d'élimination directe : un seul tour de poules."],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":5,"match_duration_minutes":15,"rounds":{"count":1,"list":[{"type":"pools"}]},"scoring":{"points_to_win":21}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":24,"totalMinutes":115,"budgetMinutes":null,"overrunMinutes":0}},{"title":"4 poules de 4 puis tableau final de 8 (matchs plus courts)","summary":"Même format, matchs un peu plus courts pour gagner du temps.","wish_fit":"alternative","deviations":["Matchs de 10 minutes au lieu de 15."],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":5,"match_duration_minutes":10,"rounds":{"count":2,"list":[{"type":"pools","qualifiers":2},{"type":"knockout","brackets":1,"size":8}]},"scoring":{"points_to_win":21}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":31,"totalMinutes":135,"budgetMinutes":null,"overrunMinutes":0}}],"rejected_count":0,"duplicates":0,"interpretation_omitted":false}$j$::jsonb);
 
-  raise notice 'Seed de démonstration créé pour % : 5 tournois (terminé, en cours, inscriptions ouvertes, brouillon, volley terminé).', c_owner_email;
+  -- 6. Foot du Déploiement Continu (football-5, en cours, 3 tours)
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, venue, capacity, rules, format_description, status, is_public, created_by)
+  select '00000000-0000-0000-0000-00000000b206', 'foot-du-deploiement-continu', 'Foot du Déploiement Continu', d.id, v_b6 + make_interval(mins => 0), 'Five du Campus', 16, $j${"pool_count":4,"format":"round_robin","break_minutes":10,"match_duration_minutes":20,"rounds":{"count":3,"list":[{"type":"pools","qualifiers":2},{"type":"pools","pools":2,"qualifiers":2},{"type":"knockout","brackets":1,"size":4}]}}$j$::jsonb, '16 équipes, 3 tours : 4 poules de 4 (terminées), puis 2 poules de 4 pour les 8 qualifiés (en cours), puis une élimination directe de 4 équipes.', 'running', true, v_owner
+  from public.disciplines d where d.slug = 'football-5';
+  insert into public.fields (id, tournament_id, name) values
+    ('51514651-0d36-fd25-e679-a9fe9ec55f7f', '00000000-0000-0000-0000-00000000b206', 'Terrain 1'),
+    ('4de27d47-d4af-5a9c-40cb-91ecfeed5abb', '00000000-0000-0000-0000-00000000b206', 'Terrain 2'),
+    ('7e0f4970-f62b-09be-03d2-acf0b8604ff9', '00000000-0000-0000-0000-00000000b206', 'Terrain 3'),
+    ('a5bca27c-46db-777f-b3eb-64addd8df0f8', '00000000-0000-0000-0000-00000000b206', 'Terrain 4');
+  insert into public.pools (id, tournament_id, name, position, tour) values
+    ('95cfdac0-c304-cfdc-f9c4-4ca2ecc6fb5e', '00000000-0000-0000-0000-00000000b206', 'Poule A', 1, 1),
+    ('152c0e96-37df-9386-6f3c-ba7d334864f3', '00000000-0000-0000-0000-00000000b206', 'Poule B', 2, 1),
+    ('3fb112cb-ac26-a57a-e6ff-8ca0cf416705', '00000000-0000-0000-0000-00000000b206', 'Poule C', 3, 1),
+    ('072c96f1-654f-734a-c67d-c55b69bad06d', '00000000-0000-0000-0000-00000000b206', 'Poule D', 4, 1),
+    ('ef7cbb76-8433-166d-b913-3e0d2cbb17ff', '00000000-0000-0000-0000-00000000b206', 'Poule A · T2', 5, 2),
+    ('f7d1a7df-f51d-d3c5-333e-f2ca599f4f2a', '00000000-0000-0000-0000-00000000b206', 'Poule B · T2', 6, 2);
+  insert into public.teams (id, tournament_id, pool_id, pool_position, name, contact_email, status) values
+    ('e808ad84-9c73-663e-eb4f-3d0294c03c11', '00000000-0000-0000-0000-00000000b206', '95cfdac0-c304-cfdc-f9c4-4ca2ecc6fb5e', 0, 'Les Passeurs de Paquets', 'equipe3@demo.test', 'accepted'),
+    ('bed78646-ff63-2a82-54aa-4c8089d0b0fe', '00000000-0000-0000-0000-00000000b206', '152c0e96-37df-9386-6f3c-ba7d334864f3', 0, 'Les Libéros Linux', 'equipe4@demo.test', 'accepted'),
+    ('8fc1d183-6a5b-3e5f-e075-de8a4d91752f', '00000000-0000-0000-0000-00000000b206', '3fb112cb-ac26-a57a-e6ff-8ca0cf416705', 0, 'Attaque DDoS', 'equipe5@demo.test', 'accepted'),
+    ('ea90d78b-1f5b-b127-95ce-1dc8d77c6f48', '00000000-0000-0000-0000-00000000b206', '072c96f1-654f-734a-c67d-c55b69bad06d', 0, 'Git Push --Force', 'equipe6@demo.test', 'accepted'),
+    ('4c9f14b5-c71d-6417-e0c6-164d6a51935b', '00000000-0000-0000-0000-00000000b206', '95cfdac0-c304-cfdc-f9c4-4ca2ecc6fb5e', 1, 'Les 404 Introuvables', 'equipe7@demo.test', 'accepted'),
+    ('a4e49bd7-cec9-2b3e-6808-9018d49a7825', '00000000-0000-0000-0000-00000000b206', '152c0e96-37df-9386-6f3c-ba7d334864f3', 1, 'Les Débogueurs Anonymes', 'equipe8@demo.test', 'accepted'),
+    ('7a4fcf1d-b116-5714-d50e-20dff7cad0f0', '00000000-0000-0000-0000-00000000b206', '3fb112cb-ac26-a57a-e6ff-8ca0cf416705', 1, 'Ctrl+Alt+Smash', 'equipe9@demo.test', 'accepted'),
+    ('e30f764d-8c76-180c-5c74-8f728db53f5c', '00000000-0000-0000-0000-00000000b206', '072c96f1-654f-734a-c67d-c55b69bad06d', 1, 'Les Pare-Feu Percés', 'equipe10@demo.test', 'accepted'),
+    ('17e444ce-92eb-62f5-edd9-887518bad145', '00000000-0000-0000-0000-00000000b206', '95cfdac0-c304-cfdc-f9c4-4ca2ecc6fb5e', 2, 'Les Smash-Cookies', 'equipe11@demo.test', 'accepted'),
+    ('9583b24b-c35c-a3fb-682a-83dfe06239f3', '00000000-0000-0000-0000-00000000b206', '152c0e96-37df-9386-6f3c-ba7d334864f3', 2, 'Les Mots de Passe 123456', 'equipe12@demo.test', 'accepted'),
+    ('55270fc8-b38c-4d8d-66f2-3749f32e8861', '00000000-0000-0000-0000-00000000b206', '3fb112cb-ac26-a57a-e6ff-8ca0cf416705', 2, 'Les Lag Spikes', 'equipe13@demo.test', 'accepted'),
+    ('c3fb899b-f9ce-5492-cb02-64739d0cfce9', '00000000-0000-0000-0000-00000000b206', '072c96f1-654f-734a-c67d-c55b69bad06d', 2, 'Le Cloud Hybride', 'equipe14@demo.test', 'accepted'),
+    ('e7481977-11e6-74e2-4883-0be3d939ccda', '00000000-0000-0000-0000-00000000b206', '95cfdac0-c304-cfdc-f9c4-4ca2ecc6fb5e', 3, 'Les Zéros et les Uns', 'equipe15@demo.test', 'accepted'),
+    ('1b18f838-ca69-3776-8438-c8cca8fa661e', '00000000-0000-0000-0000-00000000b206', '152c0e96-37df-9386-6f3c-ba7d334864f3', 3, 'Wi-Fi Faible, Smash Fort', 'equipe16@demo.test', 'accepted'),
+    ('755638ef-f072-4fc1-a60a-e15c1098e1c3', '00000000-0000-0000-0000-00000000b206', '3fb112cb-ac26-a57a-e6ff-8ca0cf416705', 3, 'Les Block-Chaînes', 'equipe1@demo.test', 'accepted'),
+    ('14894354-2786-dfe9-d5c5-9cd2b00b98ca', '00000000-0000-0000-0000-00000000b206', '072c96f1-654f-734a-c67d-c55b69bad06d', 3, 'Ace as a Service', 'equipe2@demo.test', 'accepted');
+  insert into public.matches (id, tournament_id, pool_id, field_id, team_a, team_b, starts_at, ends_at, status, score_a, score_b, set_scores, finished_at, tour, stage, bracket, round_no, slot, source_a, source_b) values
+    ('5b39efa0-f933-c002-fd0d-cff0393748c1', '00000000-0000-0000-0000-00000000b206', '95cfdac0-c304-cfdc-f9c4-4ca2ecc6fb5e', '51514651-0d36-fd25-e679-a9fe9ec55f7f', 'e808ad84-9c73-663e-eb4f-3d0294c03c11', 'e7481977-11e6-74e2-4883-0be3d939ccda', v_b6 + make_interval(mins => 0), v_b6 + make_interval(mins => 20), 'done', 3, 1, null, v_b6 + make_interval(mins => 20), 1, 'pool', null, null, null, null, null),
+    ('a008e906-1eb7-c2f3-519e-02aef90448c9', '00000000-0000-0000-0000-00000000b206', '95cfdac0-c304-cfdc-f9c4-4ca2ecc6fb5e', '4de27d47-d4af-5a9c-40cb-91ecfeed5abb', '4c9f14b5-c71d-6417-e0c6-164d6a51935b', '17e444ce-92eb-62f5-edd9-887518bad145', v_b6 + make_interval(mins => 0), v_b6 + make_interval(mins => 20), 'done', 3, 1, null, v_b6 + make_interval(mins => 20), 1, 'pool', null, null, null, null, null),
+    ('4883fba8-24c2-02a5-9644-f7b68fe0970b', '00000000-0000-0000-0000-00000000b206', '152c0e96-37df-9386-6f3c-ba7d334864f3', '7e0f4970-f62b-09be-03d2-acf0b8604ff9', 'bed78646-ff63-2a82-54aa-4c8089d0b0fe', '1b18f838-ca69-3776-8438-c8cca8fa661e', v_b6 + make_interval(mins => 0), v_b6 + make_interval(mins => 20), 'done', 5, 2, null, v_b6 + make_interval(mins => 20), 1, 'pool', null, null, null, null, null),
+    ('8b77ce7d-0f70-08df-cf81-48f46fc1e608', '00000000-0000-0000-0000-00000000b206', '152c0e96-37df-9386-6f3c-ba7d334864f3', 'a5bca27c-46db-777f-b3eb-64addd8df0f8', 'a4e49bd7-cec9-2b3e-6808-9018d49a7825', '9583b24b-c35c-a3fb-682a-83dfe06239f3', v_b6 + make_interval(mins => 0), v_b6 + make_interval(mins => 20), 'done', 3, 1, null, v_b6 + make_interval(mins => 20), 1, 'pool', null, null, null, null, null),
+    ('9347ff40-ad7b-1437-09ab-73b59df13a74', '00000000-0000-0000-0000-00000000b206', '3fb112cb-ac26-a57a-e6ff-8ca0cf416705', '51514651-0d36-fd25-e679-a9fe9ec55f7f', '8fc1d183-6a5b-3e5f-e075-de8a4d91752f', '755638ef-f072-4fc1-a60a-e15c1098e1c3', v_b6 + make_interval(mins => 30), v_b6 + make_interval(mins => 50), 'done', 3, 1, null, v_b6 + make_interval(mins => 50), 1, 'pool', null, null, null, null, null),
+    ('a345b5c4-b66a-42ef-3432-3c03255b3313', '00000000-0000-0000-0000-00000000b206', '3fb112cb-ac26-a57a-e6ff-8ca0cf416705', '4de27d47-d4af-5a9c-40cb-91ecfeed5abb', '7a4fcf1d-b116-5714-d50e-20dff7cad0f0', '55270fc8-b38c-4d8d-66f2-3749f32e8861', v_b6 + make_interval(mins => 30), v_b6 + make_interval(mins => 50), 'done', 3, 1, null, v_b6 + make_interval(mins => 50), 1, 'pool', null, null, null, null, null),
+    ('bb7c7789-7453-f6a9-38c2-4d23edeaab3a', '00000000-0000-0000-0000-00000000b206', '072c96f1-654f-734a-c67d-c55b69bad06d', '7e0f4970-f62b-09be-03d2-acf0b8604ff9', 'ea90d78b-1f5b-b127-95ce-1dc8d77c6f48', '14894354-2786-dfe9-d5c5-9cd2b00b98ca', v_b6 + make_interval(mins => 30), v_b6 + make_interval(mins => 50), 'done', 3, 1, null, v_b6 + make_interval(mins => 50), 1, 'pool', null, null, null, null, null),
+    ('51150178-fc71-7e10-0208-1caa8c3da46a', '00000000-0000-0000-0000-00000000b206', '072c96f1-654f-734a-c67d-c55b69bad06d', 'a5bca27c-46db-777f-b3eb-64addd8df0f8', 'e30f764d-8c76-180c-5c74-8f728db53f5c', 'c3fb899b-f9ce-5492-cb02-64739d0cfce9', v_b6 + make_interval(mins => 30), v_b6 + make_interval(mins => 50), 'done', 3, 0, null, v_b6 + make_interval(mins => 50), 1, 'pool', null, null, null, null, null),
+    ('d1047f2e-d8f8-7431-7bb7-42c54efcbeea', '00000000-0000-0000-0000-00000000b206', '152c0e96-37df-9386-6f3c-ba7d334864f3', '7e0f4970-f62b-09be-03d2-acf0b8604ff9', 'bed78646-ff63-2a82-54aa-4c8089d0b0fe', '9583b24b-c35c-a3fb-682a-83dfe06239f3', v_b6 + make_interval(mins => 60), v_b6 + make_interval(mins => 80), 'done', 4, 2, null, v_b6 + make_interval(mins => 80), 1, 'pool', null, null, null, null, null),
+    ('33481e9b-ac79-b56b-b010-f813af4790e0', '00000000-0000-0000-0000-00000000b206', '152c0e96-37df-9386-6f3c-ba7d334864f3', 'a5bca27c-46db-777f-b3eb-64addd8df0f8', '1b18f838-ca69-3776-8438-c8cca8fa661e', 'a4e49bd7-cec9-2b3e-6808-9018d49a7825', v_b6 + make_interval(mins => 60), v_b6 + make_interval(mins => 80), 'done', 1, 2, null, v_b6 + make_interval(mins => 80), 1, 'pool', null, null, null, null, null),
+    ('0aa985e0-ad6f-2b9d-1c8b-5cf0fe5f21d7', '00000000-0000-0000-0000-00000000b206', '95cfdac0-c304-cfdc-f9c4-4ca2ecc6fb5e', '51514651-0d36-fd25-e679-a9fe9ec55f7f', 'e808ad84-9c73-663e-eb4f-3d0294c03c11', '17e444ce-92eb-62f5-edd9-887518bad145', v_b6 + make_interval(mins => 60), v_b6 + make_interval(mins => 80), 'done', 2, 0, null, v_b6 + make_interval(mins => 80), 1, 'pool', null, null, null, null, null),
+    ('907e1bba-3146-a6f7-c915-baacde88cfa0', '00000000-0000-0000-0000-00000000b206', '95cfdac0-c304-cfdc-f9c4-4ca2ecc6fb5e', '4de27d47-d4af-5a9c-40cb-91ecfeed5abb', 'e7481977-11e6-74e2-4883-0be3d939ccda', '4c9f14b5-c71d-6417-e0c6-164d6a51935b', v_b6 + make_interval(mins => 60), v_b6 + make_interval(mins => 80), 'done', 2, 3, null, v_b6 + make_interval(mins => 80), 1, 'pool', null, null, null, null, null),
+    ('5a4ad16a-57cc-91f5-4623-6d9288913ba3', '00000000-0000-0000-0000-00000000b206', '3fb112cb-ac26-a57a-e6ff-8ca0cf416705', '51514651-0d36-fd25-e679-a9fe9ec55f7f', '8fc1d183-6a5b-3e5f-e075-de8a4d91752f', '55270fc8-b38c-4d8d-66f2-3749f32e8861', v_b6 + make_interval(mins => 90), v_b6 + make_interval(mins => 110), 'done', 3, 2, null, v_b6 + make_interval(mins => 110), 1, 'pool', null, null, null, null, null),
+    ('9c66ac94-9356-d0ae-9b93-3b79356ca5ea', '00000000-0000-0000-0000-00000000b206', '3fb112cb-ac26-a57a-e6ff-8ca0cf416705', '4de27d47-d4af-5a9c-40cb-91ecfeed5abb', '755638ef-f072-4fc1-a60a-e15c1098e1c3', '7a4fcf1d-b116-5714-d50e-20dff7cad0f0', v_b6 + make_interval(mins => 90), v_b6 + make_interval(mins => 110), 'done', 2, 3, null, v_b6 + make_interval(mins => 110), 1, 'pool', null, null, null, null, null),
+    ('2780700d-f1a1-7de0-74cf-58de3851920c', '00000000-0000-0000-0000-00000000b206', '072c96f1-654f-734a-c67d-c55b69bad06d', '7e0f4970-f62b-09be-03d2-acf0b8604ff9', 'ea90d78b-1f5b-b127-95ce-1dc8d77c6f48', 'c3fb899b-f9ce-5492-cb02-64739d0cfce9', v_b6 + make_interval(mins => 90), v_b6 + make_interval(mins => 110), 'done', 4, 2, null, v_b6 + make_interval(mins => 110), 1, 'pool', null, null, null, null, null),
+    ('0ac1aa17-ffa8-916a-ebec-ae823427af08', '00000000-0000-0000-0000-00000000b206', '072c96f1-654f-734a-c67d-c55b69bad06d', 'a5bca27c-46db-777f-b3eb-64addd8df0f8', '14894354-2786-dfe9-d5c5-9cd2b00b98ca', 'e30f764d-8c76-180c-5c74-8f728db53f5c', v_b6 + make_interval(mins => 90), v_b6 + make_interval(mins => 110), 'done', 1, 4, null, v_b6 + make_interval(mins => 110), 1, 'pool', null, null, null, null, null),
+    ('15098c5c-b3fe-9e38-ad27-51dd9aba95ec', '00000000-0000-0000-0000-00000000b206', '95cfdac0-c304-cfdc-f9c4-4ca2ecc6fb5e', '51514651-0d36-fd25-e679-a9fe9ec55f7f', 'e808ad84-9c73-663e-eb4f-3d0294c03c11', '4c9f14b5-c71d-6417-e0c6-164d6a51935b', v_b6 + make_interval(mins => 120), v_b6 + make_interval(mins => 140), 'done', 1, 0, null, v_b6 + make_interval(mins => 140), 1, 'pool', null, null, null, null, null),
+    ('47fd9e6a-e123-f383-def4-a8c3098652b3', '00000000-0000-0000-0000-00000000b206', '95cfdac0-c304-cfdc-f9c4-4ca2ecc6fb5e', '4de27d47-d4af-5a9c-40cb-91ecfeed5abb', '17e444ce-92eb-62f5-edd9-887518bad145', 'e7481977-11e6-74e2-4883-0be3d939ccda', v_b6 + make_interval(mins => 120), v_b6 + make_interval(mins => 140), 'done', 2, 0, null, v_b6 + make_interval(mins => 140), 1, 'pool', null, null, null, null, null),
+    ('81e54afd-fa35-2bc3-3e83-81ba239311cb', '00000000-0000-0000-0000-00000000b206', '152c0e96-37df-9386-6f3c-ba7d334864f3', '7e0f4970-f62b-09be-03d2-acf0b8604ff9', 'bed78646-ff63-2a82-54aa-4c8089d0b0fe', 'a4e49bd7-cec9-2b3e-6808-9018d49a7825', v_b6 + make_interval(mins => 120), v_b6 + make_interval(mins => 140), 'done', 4, 1, null, v_b6 + make_interval(mins => 140), 1, 'pool', null, null, null, null, null),
+    ('bd2138f3-1740-810e-2690-4f42c784152c', '00000000-0000-0000-0000-00000000b206', '152c0e96-37df-9386-6f3c-ba7d334864f3', 'a5bca27c-46db-777f-b3eb-64addd8df0f8', '9583b24b-c35c-a3fb-682a-83dfe06239f3', '1b18f838-ca69-3776-8438-c8cca8fa661e', v_b6 + make_interval(mins => 120), v_b6 + make_interval(mins => 140), 'done', 4, 2, null, v_b6 + make_interval(mins => 140), 1, 'pool', null, null, null, null, null),
+    ('ab186268-49ee-cd1a-b46e-7f4e0b830f3e', '00000000-0000-0000-0000-00000000b206', '3fb112cb-ac26-a57a-e6ff-8ca0cf416705', '51514651-0d36-fd25-e679-a9fe9ec55f7f', '8fc1d183-6a5b-3e5f-e075-de8a4d91752f', '7a4fcf1d-b116-5714-d50e-20dff7cad0f0', v_b6 + make_interval(mins => 150), v_b6 + make_interval(mins => 170), 'done', 3, 1, null, v_b6 + make_interval(mins => 170), 1, 'pool', null, null, null, null, null),
+    ('872a10d1-ac25-fbc9-f287-65ddeac47c4b', '00000000-0000-0000-0000-00000000b206', '3fb112cb-ac26-a57a-e6ff-8ca0cf416705', '4de27d47-d4af-5a9c-40cb-91ecfeed5abb', '55270fc8-b38c-4d8d-66f2-3749f32e8861', '755638ef-f072-4fc1-a60a-e15c1098e1c3', v_b6 + make_interval(mins => 150), v_b6 + make_interval(mins => 170), 'done', 3, 2, null, v_b6 + make_interval(mins => 170), 1, 'pool', null, null, null, null, null),
+    ('e21c2d9d-026b-05fc-60a6-29b349ad9953', '00000000-0000-0000-0000-00000000b206', '072c96f1-654f-734a-c67d-c55b69bad06d', '7e0f4970-f62b-09be-03d2-acf0b8604ff9', 'ea90d78b-1f5b-b127-95ce-1dc8d77c6f48', 'e30f764d-8c76-180c-5c74-8f728db53f5c', v_b6 + make_interval(mins => 150), v_b6 + make_interval(mins => 170), 'done', 3, 0, null, v_b6 + make_interval(mins => 170), 1, 'pool', null, null, null, null, null),
+    ('78337ce8-2496-2f44-0f97-469d1d68c404', '00000000-0000-0000-0000-00000000b206', '072c96f1-654f-734a-c67d-c55b69bad06d', 'a5bca27c-46db-777f-b3eb-64addd8df0f8', 'c3fb899b-f9ce-5492-cb02-64739d0cfce9', '14894354-2786-dfe9-d5c5-9cd2b00b98ca', v_b6 + make_interval(mins => 150), v_b6 + make_interval(mins => 170), 'done', 2, 0, null, v_b6 + make_interval(mins => 170), 1, 'pool', null, null, null, null, null),
+    ('077dcd49-97b4-aca8-016e-79e63e25327c', '00000000-0000-0000-0000-00000000b206', 'ef7cbb76-8433-166d-b913-3e0d2cbb17ff', '51514651-0d36-fd25-e679-a9fe9ec55f7f', 'e808ad84-9c73-663e-eb4f-3d0294c03c11', '7a4fcf1d-b116-5714-d50e-20dff7cad0f0', v_b6 + make_interval(mins => 180), v_b6 + make_interval(mins => 200), 'done', 4, 2, null, v_b6 + make_interval(mins => 200), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":0,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":2,"rank":2}$j$::jsonb),
+    ('d781fa3b-8331-d5d4-0cc5-1ef958340c72', '00000000-0000-0000-0000-00000000b206', 'ef7cbb76-8433-166d-b913-3e0d2cbb17ff', '4de27d47-d4af-5a9c-40cb-91ecfeed5abb', '8fc1d183-6a5b-3e5f-e075-de8a4d91752f', '4c9f14b5-c71d-6417-e0c6-164d6a51935b', v_b6 + make_interval(mins => 180), v_b6 + make_interval(mins => 200), 'done', 3, 0, null, v_b6 + make_interval(mins => 200), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":2,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":0,"rank":2}$j$::jsonb),
+    ('a54cf4a8-bbd6-12f8-86b1-fcdea650856c', '00000000-0000-0000-0000-00000000b206', 'f7d1a7df-f51d-d3c5-333e-f2ca599f4f2a', '7e0f4970-f62b-09be-03d2-acf0b8604ff9', 'bed78646-ff63-2a82-54aa-4c8089d0b0fe', 'e30f764d-8c76-180c-5c74-8f728db53f5c', v_b6 + make_interval(mins => 180), v_b6 + make_interval(mins => 200), 'done', 3, 0, null, v_b6 + make_interval(mins => 200), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":1,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":3,"rank":2}$j$::jsonb),
+    ('60172d32-ed3b-414f-77ea-c7ad614fd989', '00000000-0000-0000-0000-00000000b206', 'f7d1a7df-f51d-d3c5-333e-f2ca599f4f2a', 'a5bca27c-46db-777f-b3eb-64addd8df0f8', 'ea90d78b-1f5b-b127-95ce-1dc8d77c6f48', 'a4e49bd7-cec9-2b3e-6808-9018d49a7825', v_b6 + make_interval(mins => 180), v_b6 + make_interval(mins => 200), 'done', 4, 2, null, v_b6 + make_interval(mins => 200), 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":3,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":1,"rank":2}$j$::jsonb),
+    ('b6ff5609-44c7-aadf-e45e-70f962ef06e1', '00000000-0000-0000-0000-00000000b206', 'ef7cbb76-8433-166d-b913-3e0d2cbb17ff', '51514651-0d36-fd25-e679-a9fe9ec55f7f', 'e808ad84-9c73-663e-eb4f-3d0294c03c11', '4c9f14b5-c71d-6417-e0c6-164d6a51935b', v_b6 + make_interval(mins => 210), v_b6 + make_interval(mins => 230), 'in_progress', 1, 0, null, null, 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":0,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":0,"rank":2}$j$::jsonb),
+    ('120e99c2-fb5b-782e-a348-43206031de81', '00000000-0000-0000-0000-00000000b206', 'ef7cbb76-8433-166d-b913-3e0d2cbb17ff', '4de27d47-d4af-5a9c-40cb-91ecfeed5abb', '7a4fcf1d-b116-5714-d50e-20dff7cad0f0', '8fc1d183-6a5b-3e5f-e075-de8a4d91752f', v_b6 + make_interval(mins => 210), v_b6 + make_interval(mins => 230), 'in_progress', 0, 0, null, null, 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":2,"rank":2}$j$::jsonb, $j${"k":"rank","tour":1,"pool":2,"rank":1}$j$::jsonb),
+    ('e3080d27-68dd-bbab-5543-d6f23d68e006', '00000000-0000-0000-0000-00000000b206', 'f7d1a7df-f51d-d3c5-333e-f2ca599f4f2a', '7e0f4970-f62b-09be-03d2-acf0b8604ff9', 'bed78646-ff63-2a82-54aa-4c8089d0b0fe', 'a4e49bd7-cec9-2b3e-6808-9018d49a7825', v_b6 + make_interval(mins => 210), v_b6 + make_interval(mins => 230), 'in_progress', 2, 0, null, null, 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":1,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":1,"rank":2}$j$::jsonb),
+    ('93b6b88b-36eb-3137-7504-61f9bdb0deca', '00000000-0000-0000-0000-00000000b206', 'f7d1a7df-f51d-d3c5-333e-f2ca599f4f2a', 'a5bca27c-46db-777f-b3eb-64addd8df0f8', 'e30f764d-8c76-180c-5c74-8f728db53f5c', 'ea90d78b-1f5b-b127-95ce-1dc8d77c6f48', v_b6 + make_interval(mins => 210), v_b6 + make_interval(mins => 230), 'in_progress', 0, 1, null, null, 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":3,"rank":2}$j$::jsonb, $j${"k":"rank","tour":1,"pool":3,"rank":1}$j$::jsonb),
+    ('4b7852e2-c4ab-bcc8-f892-a80fd662a991', '00000000-0000-0000-0000-00000000b206', 'f7d1a7df-f51d-d3c5-333e-f2ca599f4f2a', '7e0f4970-f62b-09be-03d2-acf0b8604ff9', 'bed78646-ff63-2a82-54aa-4c8089d0b0fe', 'ea90d78b-1f5b-b127-95ce-1dc8d77c6f48', v_b6 + make_interval(mins => 240), v_b6 + make_interval(mins => 260), 'scheduled', null, null, null, null, 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":1,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":3,"rank":1}$j$::jsonb),
+    ('eeb33d7f-f57a-4494-d283-3253ee4663cc', '00000000-0000-0000-0000-00000000b206', 'f7d1a7df-f51d-d3c5-333e-f2ca599f4f2a', 'a5bca27c-46db-777f-b3eb-64addd8df0f8', 'a4e49bd7-cec9-2b3e-6808-9018d49a7825', 'e30f764d-8c76-180c-5c74-8f728db53f5c', v_b6 + make_interval(mins => 240), v_b6 + make_interval(mins => 260), 'scheduled', null, null, null, null, 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":1,"rank":2}$j$::jsonb, $j${"k":"rank","tour":1,"pool":3,"rank":2}$j$::jsonb),
+    ('96fb459e-0621-3a81-af6c-276d41a11671', '00000000-0000-0000-0000-00000000b206', 'ef7cbb76-8433-166d-b913-3e0d2cbb17ff', '51514651-0d36-fd25-e679-a9fe9ec55f7f', 'e808ad84-9c73-663e-eb4f-3d0294c03c11', '8fc1d183-6a5b-3e5f-e075-de8a4d91752f', v_b6 + make_interval(mins => 240), v_b6 + make_interval(mins => 260), 'scheduled', null, null, null, null, 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":0,"rank":1}$j$::jsonb, $j${"k":"rank","tour":1,"pool":2,"rank":1}$j$::jsonb),
+    ('520db00b-16e4-0bf6-4228-76591d070a53', '00000000-0000-0000-0000-00000000b206', 'ef7cbb76-8433-166d-b913-3e0d2cbb17ff', '4de27d47-d4af-5a9c-40cb-91ecfeed5abb', '4c9f14b5-c71d-6417-e0c6-164d6a51935b', '7a4fcf1d-b116-5714-d50e-20dff7cad0f0', v_b6 + make_interval(mins => 240), v_b6 + make_interval(mins => 260), 'scheduled', null, null, null, null, 2, 'pool', null, null, null, $j${"k":"rank","tour":1,"pool":0,"rank":2}$j$::jsonb, $j${"k":"rank","tour":1,"pool":2,"rank":2}$j$::jsonb),
+    ('089bdb95-b555-f2e1-a261-237053269a48', '00000000-0000-0000-0000-00000000b206', null, '51514651-0d36-fd25-e679-a9fe9ec55f7f', null, null, v_b6 + make_interval(mins => 270), v_b6 + make_interval(mins => 290), 'scheduled', null, null, null, null, 3, 'knockout', 1, 0, 0, $j${"k":"rank","tour":2,"pool":0,"rank":1}$j$::jsonb, $j${"k":"rank","tour":2,"pool":1,"rank":2}$j$::jsonb),
+    ('ebd45a33-abd8-c8ba-3ba5-eca95bd8c6dd', '00000000-0000-0000-0000-00000000b206', null, '4de27d47-d4af-5a9c-40cb-91ecfeed5abb', null, null, v_b6 + make_interval(mins => 270), v_b6 + make_interval(mins => 290), 'scheduled', null, null, null, null, 3, 'knockout', 1, 0, 1, $j${"k":"rank","tour":2,"pool":1,"rank":1}$j$::jsonb, $j${"k":"rank","tour":2,"pool":0,"rank":2}$j$::jsonb),
+    ('15c8ae32-25b0-fdd5-381b-687e2153cf6e', '00000000-0000-0000-0000-00000000b206', null, '51514651-0d36-fd25-e679-a9fe9ec55f7f', null, null, v_b6 + make_interval(mins => 300), v_b6 + make_interval(mins => 320), 'scheduled', null, null, null, null, 3, 'knockout', 1, 1, 0, $j${"k":"winner","tour":3,"bracket":1,"round":0,"slot":0}$j$::jsonb, $j${"k":"winner","tour":3,"bracket":1,"round":0,"slot":1}$j$::jsonb);
+  insert into public.format_proposal_requests (tournament_id, requested_by, status, chosen_index, result) values ('00000000-0000-0000-0000-00000000b206', v_owner, 'done', 0, $j${"interpreted":{"rules":{"pool_count":4,"break_minutes":10,"match_duration_minutes":20,"rounds":{"count":3,"list":[{"type":"pools","qualifiers":2},{"type":"pools","pools":2,"qualifiers":2},{"type":"knockout","brackets":1,"size":4}]}},"notes":["3 tours demandés dans la description"]},"interpreted_violations":[],"accepted":[{"title":"4 poules, 2 poules de qualifiés, puis demi-finales","summary":"16 équipes, 3 tours : 4 poules de 4 (terminées), puis 2 poules de 4 pour les 8 qualifiés (en cours), puis une élimination directe de 4 équipes.","wish_fit":"full","deviations":[],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":10,"match_duration_minutes":20,"rounds":{"count":3,"list":[{"type":"pools","qualifiers":2},{"type":"pools","pools":2,"qualifiers":2},{"type":"knockout","brackets":1,"size":4}]}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":39,"totalMinutes":330,"budgetMinutes":null,"overrunMinutes":0}},{"title":"4 poules de 4","summary":"Seulement le tour de poules, sans phase finale.","wish_fit":"alternative","deviations":["Pas d'élimination directe : un seul tour de poules."],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":10,"match_duration_minutes":20,"rounds":{"count":1,"list":[{"type":"pools"}]}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":24,"totalMinutes":170,"budgetMinutes":null,"overrunMinutes":0}},{"title":"4 poules, 2 poules de qualifiés, puis demi-finales (matchs plus courts)","summary":"Même format, matchs un peu plus courts pour gagner du temps.","wish_fit":"alternative","deviations":["Matchs de 15 minutes au lieu de 20."],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":10,"match_duration_minutes":15,"rounds":{"count":3,"list":[{"type":"pools","qualifiers":2},{"type":"pools","pools":2,"qualifiers":2},{"type":"knockout","brackets":1,"size":4}]}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":39,"totalMinutes":275,"budgetMinutes":null,"overrunMinutes":0}}],"rejected_count":0,"duplicates":0,"interpretation_omitted":false}$j$::jsonb);
+
+  -- 7. Volley Open Source (volleyball, inscriptions ouvertes, 1 tour)
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, venue, capacity, rules, format_description, status, is_public, created_by)
+  select '00000000-0000-0000-0000-00000000b207', 'volley-open-source', 'Volley Open Source', d.id, v_b7, 'Gymnase du Sprint', 8, $j${"pool_count":2,"format":"round_robin","break_minutes":10,"match_duration_minutes":30,"rounds":{"count":1,"list":[{"type":"pools"}]}}$j$::jsonb, '8 équipes en 2 poules de 4, 2 sets gagnants. Inscriptions ouvertes : il manque encore des équipes.', 'open', true, v_owner
+  from public.disciplines d where d.slug = 'volleyball';
+  insert into public.fields (id, tournament_id, name) values
+    ('d7d4fd1c-c596-874e-e733-c5cc5ba45958', '00000000-0000-0000-0000-00000000b207', 'Terrain 1'),
+    ('cfc6d150-05cd-c4d7-9199-7035a73b5da5', '00000000-0000-0000-0000-00000000b207', 'Terrain 2');
+  insert into public.teams (id, tournament_id, pool_id, pool_position, name, contact_email, status) values
+    ('4119e785-e136-c1fa-257d-753f326d6c54', '00000000-0000-0000-0000-00000000b207', null, null, 'Git Push --Force', 'equipe6@demo.test', 'accepted'),
+    ('22ebf04d-2002-4e58-0ea8-d531f7a2b308', '00000000-0000-0000-0000-00000000b207', null, null, 'Les 404 Introuvables', 'equipe7@demo.test', 'accepted'),
+    ('3649c2f1-f236-972c-7422-b2aa56631a02', '00000000-0000-0000-0000-00000000b207', null, null, 'Les Débogueurs Anonymes', 'equipe8@demo.test', 'accepted'),
+    ('89a572f0-68a2-fe4c-b7b5-e645aaf7797a', '00000000-0000-0000-0000-00000000b207', null, null, 'Ctrl+Alt+Smash', 'equipe9@demo.test', 'accepted'),
+    ('03c004cb-7f73-5086-f181-c688e33b80cd', '00000000-0000-0000-0000-00000000b207', null, null, 'Les Pare-Feu Percés', 'equipe10@demo.test', 'accepted'),
+    ('c019acaa-7d0e-f31d-9dba-7033678b7bc0', '00000000-0000-0000-0000-00000000b207', null, null, 'Les Smash-Cookies', 'equipe11@demo.test', 'pending'),
+    ('72f13a96-1618-b657-13f9-253bc7994f82', '00000000-0000-0000-0000-00000000b207', null, null, 'Les Mots de Passe 123456', 'equipe12@demo.test', 'pending'),
+    ('93e58391-c0af-0c59-6bca-96937e219675', '00000000-0000-0000-0000-00000000b207', null, null, 'Les Lag Spikes', 'equipe13@demo.test', 'waitlisted');
+  insert into public.format_proposal_requests (tournament_id, requested_by, status, chosen_index, result) values ('00000000-0000-0000-0000-00000000b207', v_owner, 'done', 0, $j${"interpreted":{"rules":{"pool_count":2,"break_minutes":10,"match_duration_minutes":30,"rounds":{"count":1,"list":[{"type":"pools"}]}},"notes":["1 tour demandé dans la description"]},"interpreted_violations":[],"accepted":[{"title":"2 poules de 4","summary":"8 équipes en 2 poules de 4, 2 sets gagnants. Inscriptions ouvertes : il manque encore des équipes.","wish_fit":"full","deviations":[],"adjustments":[],"overrides":{"pool_count":2,"break_minutes":10,"match_duration_minutes":30,"rounds":{"count":1,"list":[{"type":"pools"}]}},"feasibility":{"teams":8,"poolSizes":[4,4],"matchCount":12,"totalMinutes":230,"budgetMinutes":null,"overrunMinutes":0}},{"title":"1 poule unique","summary":"Une seule poule de 8 équipes, tout le monde rencontre tout le monde.","wish_fit":"alternative","deviations":["Une poule au lieu de 2 : beaucoup plus de matchs."],"adjustments":[],"overrides":{"pool_count":1,"break_minutes":10,"match_duration_minutes":30,"rounds":{"count":1,"list":[{"type":"pools"}]}},"feasibility":{"teams":8,"poolSizes":[8],"matchCount":28,"totalMinutes":550,"budgetMinutes":null,"overrunMinutes":0}},{"title":"2 poules de 4 (matchs plus courts)","summary":"Même format, matchs un peu plus courts pour gagner du temps.","wish_fit":"alternative","deviations":["Matchs de 25 minutes au lieu de 30."],"adjustments":[],"overrides":{"pool_count":2,"break_minutes":10,"match_duration_minutes":25,"rounds":{"count":1,"list":[{"type":"pools"}]}},"feasibility":{"teams":8,"poolSizes":[4,4],"matchCount":12,"totalMinutes":200,"budgetMinutes":null,"overrunMinutes":0}}],"rejected_count":0,"duplicates":0,"interpretation_omitted":false}$j$::jsonb);
+
+  -- 8. Basket Code Review (basketball-3x3, inscriptions ouvertes, 2 tours)
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, venue, capacity, rules, format_description, status, is_public, created_by)
+  select '00000000-0000-0000-0000-00000000b208', 'basket-code-review', 'Basket Code Review', d.id, v_b8, 'Playground du Serveur', 16, $j${"pool_count":4,"format":"round_robin","break_minutes":5,"match_duration_minutes":15,"rounds":{"count":2,"list":[{"type":"pools","qualifiers":2},{"type":"knockout","brackets":1,"size":8}]},"scoring":{"points_to_win":21}}$j$::jsonb, '16 équipes en 4 poules de 4, puis une élimination directe de 8 équipes. 2 tours. Inscriptions ouvertes : complétez avec des équipes vides pour voir le planning complet.', 'open', true, v_owner
+  from public.disciplines d where d.slug = 'basketball-3x3';
+  insert into public.fields (id, tournament_id, name) values
+    ('247fdc2b-720f-0bbe-2f8a-dc96acc4cbf4', '00000000-0000-0000-0000-00000000b208', 'Terrain 1'),
+    ('7cf3c17b-a9fd-41bb-b161-2838a2013974', '00000000-0000-0000-0000-00000000b208', 'Terrain 2'),
+    ('e3607eb2-6d82-b311-0b98-ff992c832c8b', '00000000-0000-0000-0000-00000000b208', 'Terrain 3'),
+    ('bbef6533-c977-c8b6-0cc8-e329583e7379', '00000000-0000-0000-0000-00000000b208', 'Terrain 4');
+  insert into public.teams (id, tournament_id, pool_id, pool_position, name, contact_email, status) values
+    ('79429cfc-18e9-359b-cd36-a29ff169fe54', '00000000-0000-0000-0000-00000000b208', null, null, 'Ctrl+Alt+Smash', 'equipe9@demo.test', 'accepted'),
+    ('d6215e8c-7edb-4ca8-0cac-06c989ab9143', '00000000-0000-0000-0000-00000000b208', null, null, 'Les Pare-Feu Percés', 'equipe10@demo.test', 'accepted'),
+    ('cb605c48-e977-85cb-4758-42476730d61f', '00000000-0000-0000-0000-00000000b208', null, null, 'Les Smash-Cookies', 'equipe11@demo.test', 'accepted'),
+    ('05fffa8e-eeb9-7c90-c28b-301b241a0a43', '00000000-0000-0000-0000-00000000b208', null, null, 'Les Mots de Passe 123456', 'equipe12@demo.test', 'accepted'),
+    ('54096008-7eb8-b1c3-2038-9d7ca08857b5', '00000000-0000-0000-0000-00000000b208', null, null, 'Les Lag Spikes', 'equipe13@demo.test', 'accepted'),
+    ('66f0b24b-6183-2fb8-fc04-f0ddc2fa3d7f', '00000000-0000-0000-0000-00000000b208', null, null, 'Le Cloud Hybride', 'equipe14@demo.test', 'accepted'),
+    ('4d4a944b-11cb-579d-e246-f38cf6cf24e1', '00000000-0000-0000-0000-00000000b208', null, null, 'Les Zéros et les Uns', 'equipe15@demo.test', 'accepted'),
+    ('fa767706-8bc6-969d-d36d-cd2da05607f8', '00000000-0000-0000-0000-00000000b208', null, null, 'Wi-Fi Faible, Smash Fort', 'equipe16@demo.test', 'accepted'),
+    ('48bd33a6-e5dd-cd8e-f655-0d3ebee58801', '00000000-0000-0000-0000-00000000b208', null, null, 'Les Block-Chaînes', 'equipe1@demo.test', 'accepted'),
+    ('f74378a3-5469-41ec-61a8-d73a92e0652b', '00000000-0000-0000-0000-00000000b208', null, null, 'Ace as a Service', 'equipe2@demo.test', 'accepted'),
+    ('2ab8c726-6f05-c4fd-12a2-c8209c9e4f8b', '00000000-0000-0000-0000-00000000b208', null, null, 'Les Passeurs de Paquets', 'equipe3@demo.test', 'accepted'),
+    ('b0c531db-b9c3-cfad-3ce0-031a020a1810', '00000000-0000-0000-0000-00000000b208', null, null, 'Les Libéros Linux', 'equipe4@demo.test', 'pending'),
+    ('2d147c8e-7685-15e4-e34a-76ebc23c1951', '00000000-0000-0000-0000-00000000b208', null, null, 'Attaque DDoS', 'equipe5@demo.test', 'pending'),
+    ('717a4f1a-4317-a85f-4f2f-20a042dcb0df', '00000000-0000-0000-0000-00000000b208', null, null, 'Git Push --Force', 'equipe6@demo.test', 'pending'),
+    ('e47fda0a-c940-887f-b250-2a4f0837dcf3', '00000000-0000-0000-0000-00000000b208', null, null, 'Les 404 Introuvables', 'equipe7@demo.test', 'waitlisted'),
+    ('c40046e6-e8d8-7903-aa77-cb77c15cec11', '00000000-0000-0000-0000-00000000b208', null, null, 'Les Débogueurs Anonymes', 'equipe8@demo.test', 'waitlisted');
+  insert into public.format_proposal_requests (tournament_id, requested_by, status, chosen_index, result) values ('00000000-0000-0000-0000-00000000b208', v_owner, 'done', 0, $j${"interpreted":{"rules":{"pool_count":4,"break_minutes":5,"match_duration_minutes":15,"rounds":{"count":2,"list":[{"type":"pools","qualifiers":2},{"type":"knockout","brackets":1,"size":8}]},"scoring":{"points_to_win":21}},"notes":["2 tours demandés dans la description"]},"interpreted_violations":[],"accepted":[{"title":"4 poules de 4 puis tableau final de 8","summary":"16 équipes en 4 poules de 4, puis une élimination directe de 8 équipes. 2 tours. Inscriptions ouvertes : complétez avec des équipes vides pour voir le planning complet.","wish_fit":"full","deviations":[],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":5,"match_duration_minutes":15,"rounds":{"count":2,"list":[{"type":"pools","qualifiers":2},{"type":"knockout","brackets":1,"size":8}]},"scoring":{"points_to_win":21}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":31,"totalMinutes":180,"budgetMinutes":null,"overrunMinutes":0}},{"title":"4 poules de 4","summary":"Seulement le tour de poules, sans phase finale.","wish_fit":"alternative","deviations":["Pas d'élimination directe : un seul tour de poules."],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":5,"match_duration_minutes":15,"rounds":{"count":1,"list":[{"type":"pools"}]},"scoring":{"points_to_win":21}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":24,"totalMinutes":115,"budgetMinutes":null,"overrunMinutes":0}},{"title":"4 poules de 4 puis tableau final de 8 (matchs plus courts)","summary":"Même format, matchs un peu plus courts pour gagner du temps.","wish_fit":"alternative","deviations":["Matchs de 10 minutes au lieu de 15."],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":5,"match_duration_minutes":10,"rounds":{"count":2,"list":[{"type":"pools","qualifiers":2},{"type":"knockout","brackets":1,"size":8}]},"scoring":{"points_to_win":21}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":31,"totalMinutes":135,"budgetMinutes":null,"overrunMinutes":0}}],"rejected_count":0,"duplicates":0,"interpretation_omitted":false}$j$::jsonb);
+
+  -- 9. Foot Full Stack (football-5, inscriptions ouvertes, 3 tours)
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at, venue, capacity, rules, format_description, status, is_public, created_by)
+  select '00000000-0000-0000-0000-00000000b209', 'foot-full-stack', 'Foot Full Stack', d.id, v_b9, 'Five du Campus', 16, $j${"pool_count":4,"format":"round_robin","break_minutes":10,"match_duration_minutes":20,"rounds":{"count":3,"list":[{"type":"pools","qualifiers":2},{"type":"pools","pools":2,"qualifiers":2},{"type":"knockout","brackets":1,"size":4}]}}$j$::jsonb, '16 équipes, 3 tours : 4 poules, puis 2 poules pour les qualifiés, puis une élimination directe de 4 équipes. Inscriptions ouvertes.', 'open', true, v_owner
+  from public.disciplines d where d.slug = 'football-5';
+  insert into public.fields (id, tournament_id, name) values
+    ('45adf50b-c9bb-45cb-ff39-e447d848467f', '00000000-0000-0000-0000-00000000b209', 'Terrain 1'),
+    ('d26cf221-44bf-a7d1-ac66-9ada72db2cff', '00000000-0000-0000-0000-00000000b209', 'Terrain 2'),
+    ('957d247c-d335-402c-050a-b2544361f6ef', '00000000-0000-0000-0000-00000000b209', 'Terrain 3'),
+    ('7f5c45ba-4181-5904-5e93-14effb7f66aa', '00000000-0000-0000-0000-00000000b209', 'Terrain 4');
+  insert into public.teams (id, tournament_id, pool_id, pool_position, name, contact_email, status) values
+    ('6d2a7169-90a7-ac43-dabf-326017aed06a', '00000000-0000-0000-0000-00000000b209', null, null, 'Les Mots de Passe 123456', 'equipe12@demo.test', 'accepted'),
+    ('175c7fd4-aadd-8c33-accf-a78a07f53a94', '00000000-0000-0000-0000-00000000b209', null, null, 'Les Lag Spikes', 'equipe13@demo.test', 'accepted'),
+    ('720f2738-6b10-8216-5f64-0d32997447fd', '00000000-0000-0000-0000-00000000b209', null, null, 'Le Cloud Hybride', 'equipe14@demo.test', 'accepted'),
+    ('174d10c7-2890-a369-8867-5552f635bb52', '00000000-0000-0000-0000-00000000b209', null, null, 'Les Zéros et les Uns', 'equipe15@demo.test', 'accepted'),
+    ('e4f01189-5f2a-ef4e-0b0b-48fa3334e09f', '00000000-0000-0000-0000-00000000b209', null, null, 'Wi-Fi Faible, Smash Fort', 'equipe16@demo.test', 'accepted'),
+    ('1c4b0185-d5ac-f0b8-e6d3-91c42318032b', '00000000-0000-0000-0000-00000000b209', null, null, 'Les Block-Chaînes', 'equipe1@demo.test', 'accepted'),
+    ('c48bb58e-e071-f02a-1d42-873e0606ba47', '00000000-0000-0000-0000-00000000b209', null, null, 'Ace as a Service', 'equipe2@demo.test', 'accepted'),
+    ('b3899b40-4664-b543-cd37-285837acf66c', '00000000-0000-0000-0000-00000000b209', null, null, 'Les Passeurs de Paquets', 'equipe3@demo.test', 'accepted'),
+    ('db39aa9d-beb0-3f2b-4ee0-a116304afe82', '00000000-0000-0000-0000-00000000b209', null, null, 'Les Libéros Linux', 'equipe4@demo.test', 'accepted'),
+    ('62b68fb5-5e0f-1ee3-d43f-b327ab18103e', '00000000-0000-0000-0000-00000000b209', null, null, 'Attaque DDoS', 'equipe5@demo.test', 'accepted'),
+    ('59299dad-cdd9-c5f8-ebb6-9ef77c4089a9', '00000000-0000-0000-0000-00000000b209', null, null, 'Git Push --Force', 'equipe6@demo.test', 'accepted'),
+    ('273d9a87-694a-46f2-0eff-f938113d31c6', '00000000-0000-0000-0000-00000000b209', null, null, 'Les 404 Introuvables', 'equipe7@demo.test', 'accepted'),
+    ('ea7ed3e5-8c63-2883-4474-d50f11e2f900', '00000000-0000-0000-0000-00000000b209', null, null, 'Les Débogueurs Anonymes', 'equipe8@demo.test', 'pending'),
+    ('2026cdae-2884-29a2-785b-a58c00fbc118', '00000000-0000-0000-0000-00000000b209', null, null, 'Ctrl+Alt+Smash', 'equipe9@demo.test', 'pending'),
+    ('80398826-958d-ac25-ba68-dd58f06e82ef', '00000000-0000-0000-0000-00000000b209', null, null, 'Les Pare-Feu Percés', 'equipe10@demo.test', 'waitlisted');
+  insert into public.format_proposal_requests (tournament_id, requested_by, status, chosen_index, result) values ('00000000-0000-0000-0000-00000000b209', v_owner, 'done', 0, $j${"interpreted":{"rules":{"pool_count":4,"break_minutes":10,"match_duration_minutes":20,"rounds":{"count":3,"list":[{"type":"pools","qualifiers":2},{"type":"pools","pools":2,"qualifiers":2},{"type":"knockout","brackets":1,"size":4}]}},"notes":["3 tours demandés dans la description"]},"interpreted_violations":[],"accepted":[{"title":"4 poules, 2 poules de qualifiés, puis demi-finales","summary":"16 équipes, 3 tours : 4 poules, puis 2 poules pour les qualifiés, puis une élimination directe de 4 équipes. Inscriptions ouvertes.","wish_fit":"full","deviations":[],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":10,"match_duration_minutes":20,"rounds":{"count":3,"list":[{"type":"pools","qualifiers":2},{"type":"pools","pools":2,"qualifiers":2},{"type":"knockout","brackets":1,"size":4}]}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":39,"totalMinutes":330,"budgetMinutes":null,"overrunMinutes":0}},{"title":"4 poules de 4","summary":"Seulement le tour de poules, sans phase finale.","wish_fit":"alternative","deviations":["Pas d'élimination directe : un seul tour de poules."],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":10,"match_duration_minutes":20,"rounds":{"count":1,"list":[{"type":"pools"}]}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":24,"totalMinutes":170,"budgetMinutes":null,"overrunMinutes":0}},{"title":"4 poules, 2 poules de qualifiés, puis demi-finales (matchs plus courts)","summary":"Même format, matchs un peu plus courts pour gagner du temps.","wish_fit":"alternative","deviations":["Matchs de 15 minutes au lieu de 20."],"adjustments":[],"overrides":{"pool_count":4,"break_minutes":10,"match_duration_minutes":15,"rounds":{"count":3,"list":[{"type":"pools","qualifiers":2},{"type":"pools","pools":2,"qualifiers":2},{"type":"knockout","brackets":1,"size":4}]}},"feasibility":{"teams":16,"poolSizes":[4,4,4,4],"matchCount":39,"totalMinutes":275,"budgetMinutes":null,"overrunMinutes":0}}],"rejected_count":0,"duplicates":0,"interpretation_omitted":false}$j$::jsonb);
+
+  raise notice 'Seed de démonstration créé pour % : 9 tournois (3 terminés, 3 en cours, 3 inscriptions ouvertes ; 1, 2 et 3 tours).', c_owner;
 end $$;

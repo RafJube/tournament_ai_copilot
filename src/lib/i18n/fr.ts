@@ -321,6 +321,8 @@ export const fr = {
       reset: "Rétablir",
       aiProposalCount: "Nombre de propositions de l'IA",
       aiProposalCountHelp: "Combien de formats l'IA propose à l'organisateur ({min} à {max}). Plus il y en a, plus la réponse est longue.",
+      aiDailyLimit: "Demandes à l'IA par compte et par 24 h",
+      aiDailyLimitHelp: "Combien de fois un organisateur peut demander des propositions à l'IA en 24 heures glissantes ({min} à {max}). L'administrateur n'est pas limité. Chaque demande compte, même si elle échoue.",
       save: "Enregistrer",
       saved: "Configuration enregistrée.",
       logo: "Logo",

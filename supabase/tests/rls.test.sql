@@ -1598,3 +1598,27 @@ begin
   update public.platform_settings set ai_proposal_count = 3, brand_color = '#0D1C2D';
   reset role;
 end $$;
+
+-- T31 the daily AI limit is a platform setting; the admin is exempt; a choice may be any of up to 5 proposals ----------
+do $$
+declare n int; v_id uuid;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  update public.platform_settings set ai_daily_limit = 2;
+  reset role;
+  delete from public.format_proposal_requests where requested_by = '00000000-0000-0000-0000-00000000a004';
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a004', true);
+  set local role authenticated;
+  insert into public.format_proposal_requests (tournament_id) values ('00000000-0000-0000-0000-00000000b002');
+  insert into public.format_proposal_requests (tournament_id) values ('00000000-0000-0000-0000-00000000b002') returning id into v_id;
+  begin insert into public.format_proposal_requests (tournament_id) values ('00000000-0000-0000-0000-00000000b002');
+    raise exception 'FAIL T31a: the configured limit (2) was not enforced'; exception when check_violation then null; end;
+  update public.format_proposal_requests set status = 'done', result = '{"accepted": []}', chosen_index = 4 where id = v_id;
+  reset role;
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  update public.platform_settings set ai_daily_limit = 5;
+  for n in 1 .. 8 loop insert into public.format_proposal_requests (tournament_id) values ('00000000-0000-0000-0000-00000000b002'); end loop;
+  reset role;
+end $$;

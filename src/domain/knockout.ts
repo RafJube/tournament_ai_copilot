@@ -1,6 +1,6 @@
 // Final phase: direct-elimination brackets built from the pool standings. Pure functions, no I/O.
 //
-// The rules of the game (documented in ARCHITECTURE.md):
+// The rules of the game (documented in docs/ARCHITECTURE.md):
 //  - the first N teams of every pool qualify for bracket 1 (the main bracket); with 2 brackets, every other team goes to
 //    bracket 2 (the consolation bracket);
 //  - seeding: by rank in the pool first, then by pool order (all the 1st of their pool, then all the 2nd...). The standard

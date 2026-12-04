@@ -29,7 +29,7 @@ Sans l'étape 6, l'onglet explique que le service n'est pas configuré, **sans c
 | Risque | Parade |
 |---|---|
 | Quelqu'un appelle le webhook directement | Authentification par secret (en-tête) ; secret < 32 caractères = fonction fermée côté site |
-| Coût IA | 5 demandes par compte et par 24 h, comptées en base **avant** l'appel (les échecs comptent) ; administrateur exempté ; limite de dépense chez le fournisseur |
+| Coût IA | Demandes par compte et par 24 h **réglables** (Admin › Config, 5 par défaut, migration 0030), comptées en base **avant** l'appel (les échecs comptent) ; administrateur exempté ; limite de dépense chez le fournisseur |
 | Description hostile (injection de prompt) | Texte traité comme donnée, délimité et neutralisé ; la sortie est validée par un schéma strict qui refuse toute clé inconnue |
 | Valeurs hors limites | Ramenées à la valeur permise la plus proche, avec l'ajustement affiché |
 | Format irréalisable | Proposition adaptée (poules plafonnées) ou écartée, avec compteur |
@@ -41,8 +41,19 @@ node scripts/test-wf05.mjs
 ```
 Exécute le code des nœuds *Prepare* et *Parse* avec des entrées valides, invalides et hostiles (26 vérifications). Il n'appelle pas le modèle.
 
+## Réglages de la plateforme (Admin › Config)
+- **Nombre de propositions** demandées à l'IA (1 à 5, 3 par défaut) : envoyé dans `proposalCount`, le nœud *Prepare* l'insère dans le prompt (« Give exactly N proposals ») et dans le message utilisateur ; la limite de réponse du modèle est de 6000 jetons. **Après tout changement des fichiers `workflows/wf05-*.js`, relancer `node scripts/build-wf05.mjs` puis réimporter le JSON ou recoller les nœuds dans n8n.**
+- **Quota d'appels IA** par compte et par 24 h (1 à 100, 5 par défaut).
+
+## Ordre de priorité des entrées de l'IA
+1. Limites du sport et contraintes (terrains, pause minimale) : absolues.
+2. Souhait en texte libre : prime sur les champs du formulaire (équipes, dates, tours, durée).
+3. Champs du formulaire : valeurs de départ.
+4. Règles par défaut du sport.
+Le *systemMessage* contient les consignes, l'ordre de priorité, la sécurité et les données (1, 3, 4) ; le souhait arrive à part, dans le message utilisateur, délimité et neutralisé. L'application revérifie ensuite chaque proposition : schéma strict (refus de toute la réponse), limites du sport et pause minimale (corrigées), faisabilité (signalée si trop long, écartée si impossible).
+
 ## Limites connues
-- Le modèle n'a jamais été appelé depuis cette session : le comportement réel (qualité des 3 propositions, respect du JSON) reste à observer sur un vrai tournoi.
+- La qualité réelle des propositions (respect du JSON, fidélité au souhait) reste à observer sur de vrais tournois.
 - Aucune durée maximale n'est saisie : la durée estimée est affichée, jamais refusée.
-- Choisir un format met à jour les règles du tournoi ; il ne recalcule ni les poules ni le planning (onglets Poules et Planning).
-- Les propositions n'existent que pour le round-robin par poules (le moteur ne sait pas planifier de phase finale).
+- Choisir un format met à jour les règles du tournoi **et corrige les champs d'après le souhait** ; « Appliquer ce format » recrée ensuite poules et planning en une transaction (tous les tours, avec les équipes des tours suivants à déterminer ; option : compléter avec des équipes vides).
+- Les propositions couvrent les poules, plusieurs tours de poules et l'élimination directe adaptée au nombre d'équipes (tableau principal et consolante).

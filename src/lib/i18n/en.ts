@@ -321,6 +321,8 @@ export const en: Messages = {
       reset: "Reset",
       aiProposalCount: "Number of AI proposals",
       aiProposalCountHelp: "How many formats the AI offers the organizer ({min} to {max}). The more there are, the longer the answer.",
+      aiDailyLimit: "AI requests per account per 24 h",
+      aiDailyLimitHelp: "How many times an organizer can ask the AI for proposals in a rolling 24 hours ({min} to {max}). The administrator is not limited. Every request counts, even a failed one.",
       save: "Save",
       saved: "Configuration saved.",
       logo: "Logo",

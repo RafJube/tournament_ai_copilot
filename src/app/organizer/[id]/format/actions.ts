@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { validateProposal } from "@/domain/formatProposals";
+import { MAX_PROPOSALS, validateProposal } from "@/domain/formatProposals";
 import { requireTournamentRole } from "@/lib/auth/guards";
 import {
   applyWishPriority,
@@ -96,7 +96,7 @@ export async function generateProposals(formData: FormData) {
   redirect(`${base}?generated=1`);
 }
 
-const chooseSchema = z.object({ tournamentId: z.guid(), requestId: z.guid(), index: z.coerce.number().int().min(0).max(2) });
+const chooseSchema = z.object({ tournamentId: z.guid(), requestId: z.guid(), index: z.coerce.number().int().min(0).max(MAX_PROPOSALS - 1) });
 
 // Step 2: the organizer chooses. The proposal is validated AGAIN against the current constraints (the tournament
 // may have changed since) and only then written to the tournament rules. Human validation = this click.

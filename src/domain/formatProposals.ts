@@ -7,7 +7,7 @@ import { generateSchedule } from "./schedule";
 import { checkWithinLimits, type LimitViolation, type RuleLimits } from "./sportLimits";
 
 // AI "3 format proposals": the model only PROPOSES. Everything below is deterministic code that decides.
-// Rule layers (see ARCHITECTURE.md): sport limits > form constraints > organizer's wish > sport defaults.
+// Rule layers (see docs/ARCHITECTURE.md): sport limits > form constraints > organizer's wish > sport defaults.
 // - the model's JSON is parsed with strict schemas (unknown keys are rejected: nothing arbitrary reaches the rules);
 // - values outside the sport limits are brought back to the nearest allowed value, and the change is reported;
 // - the organizer's minimum break is a floor; pool count is capped so every pool has at least 2 teams;

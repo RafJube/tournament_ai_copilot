@@ -1,0 +1,56 @@
+{
+  "v": 5,
+  "attachments": {},
+  "createdOnFiles": {
+    "at": "2026-12-04T12:58:00Z",
+    "v": 1
+  },
+  "designSystems": [],
+  "faces": {
+    "barlow": {
+      "family": "Barlow",
+      "href": "https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&display=swap"
+    },
+    "barlow-condensed": {
+      "family": "Barlow Condensed",
+      "href": "https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&display=swap"
+    }
+  },
+  "format": {
+    "shared": [
+      "project/deck.css"
+    ],
+    "v": 1
+  },
+  "lists": "css",
+  "order": [
+    "cover",
+    "probleme",
+    "solution",
+    "parcours",
+    "suite",
+    "stack",
+    "workflow",
+    "demo",
+    "difficultes"
+  ],
+  "sections": {
+    "s1": {
+      "description": "Le nom et la promesse de l’application.",
+      "start": "cover"
+    },
+    "s2": {
+      "description": "Le problème des organisateurs, puis la solution : l’IA propose, le code vérifie, l’humain décide.",
+      "start": "probleme"
+    },
+    "s3": {
+      "description": "Le parcours, la stack et la démo.",
+      "start": "parcours"
+    },
+    "s4": {
+      "description": "Les difficultés rencontrées et la suite.",
+      "start": "difficultes"
+    }
+  },
+  "title": "Tournament AI Copilot — Soutenance"
+}

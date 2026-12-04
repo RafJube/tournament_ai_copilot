@@ -4,8 +4,10 @@ import { MAX_PROPOSALS } from "@/domain/formatProposals";
 // Platform settings (Admin > Config). Pure: validation and colour helpers (the database re-checks the same limits).
 export const AI_PROPOSAL_MIN = 1;
 export const AI_PROPOSAL_MAX = MAX_PROPOSALS;
+export const AI_DAILY_MIN = 1;
+export const AI_DAILY_MAX = 100;
 // logoVersion 0 = the default logo (public/logo.svg); otherwise the uploaded one, served by /logo?v=<version>
-export const DEFAULT_SETTINGS = { brandColor: "#0D1C2D", aiProposalCount: 3, logoVersion: 0 };
+export const DEFAULT_SETTINGS = { brandColor: "#0D1C2D", aiProposalCount: 3, aiDailyLimit: 5, logoVersion: 0 };
 export type PlatformSettings = typeof DEFAULT_SETTINGS;
 
 export const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
@@ -13,6 +15,8 @@ export const HEX_COLOR = /^#[0-9A-Fa-f]{6}$/;
 export const platformSettingsSchema = z.object({
   brandColor: z.string().trim().regex(HEX_COLOR),
   aiProposalCount: z.coerce.number().int().min(AI_PROPOSAL_MIN).max(AI_PROPOSAL_MAX),
+  // AI format requests per account per rolling 24 h (the platform admin is exempt)
+  aiDailyLimit: z.coerce.number().int().min(AI_DAILY_MIN).max(AI_DAILY_MAX),
 });
 
 // Text colour (white or near black) readable on the given background: WCAG relative luminance.
@@ -32,10 +36,10 @@ export function brandCss(hex: string): string {
   return `:root{--navy:${hex};--primary:${hex};--primary-foreground:${readableOn(hex)}}`;
 }
 
-export function normalizeSettings(row: { brand_color?: unknown; ai_proposal_count?: unknown; logo_version?: unknown } | null | undefined): PlatformSettings {
-  const parsed = platformSettingsSchema.safeParse({ brandColor: row?.brand_color, aiProposalCount: row?.ai_proposal_count });
+export function normalizeSettings(row: { brand_color?: unknown; ai_proposal_count?: unknown; ai_daily_limit?: unknown; logo_version?: unknown } | null | undefined): PlatformSettings {
+  const parsed = platformSettingsSchema.safeParse({ brandColor: row?.brand_color, aiProposalCount: row?.ai_proposal_count, aiDailyLimit: row?.ai_daily_limit ?? DEFAULT_SETTINGS.aiDailyLimit });
   const version = typeof row?.logo_version === "number" && Number.isInteger(row.logo_version) && row.logo_version > 0 ? row.logo_version : 0;
-  return parsed.success ? { brandColor: parsed.data.brandColor.toUpperCase(), aiProposalCount: parsed.data.aiProposalCount, logoVersion: version } : DEFAULT_SETTINGS;
+  return parsed.success ? { brandColor: parsed.data.brandColor.toUpperCase(), aiProposalCount: parsed.data.aiProposalCount, aiDailyLimit: parsed.data.aiDailyLimit, logoVersion: version } : DEFAULT_SETTINGS;
 }
 
 // ---- logo upload: what is accepted (checked on the SERVER, from the bytes, never from the file name or the declared type) ----

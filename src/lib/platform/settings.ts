@@ -14,7 +14,10 @@ export async function loadPlatformSettings(): Promise<PlatformSettings> {
   cacheTag(PLATFORM_SETTINGS_TAG);
   try {
     const { url, anonKey } = getSupabaseEnv();
-    const { data, error } = await createClient(url, anonKey, { auth: { persistSession: false } }).from("platform_settings").select("brand_color, ai_proposal_count, logo_version").maybeSingle();
+    const client = createClient(url, anonKey, { auth: { persistSession: false } });
+    let { data, error } = await client.from("platform_settings").select("brand_color, ai_proposal_count, ai_daily_limit, logo_version").maybeSingle();
+    // before migration 0030 there is no ai_daily_limit column: read the rest
+    if (error?.code === "42703") ({ data, error } = await client.from("platform_settings").select("brand_color, ai_proposal_count, logo_version").maybeSingle());
     return error ? DEFAULT_SETTINGS : normalizeSettings(data);
   } catch {
     return DEFAULT_SETTINGS;

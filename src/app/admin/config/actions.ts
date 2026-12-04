@@ -10,14 +10,13 @@ import { createClient } from "@/lib/supabase/server";
 // Platform admin only: requireAdmin() re-checks the role, RLS (platform_settings_update) has the last word.
 export async function updatePlatformSettings(formData: FormData) {
   await requireAdmin();
-  const parsed = platformSettingsSchema.safeParse({ brandColor: formData.get("brandColor") ?? undefined, aiProposalCount: formData.get("aiProposalCount") ?? undefined });
+  const parsed = platformSettingsSchema.safeParse({ brandColor: formData.get("brandColor") ?? undefined, aiProposalCount: formData.get("aiProposalCount") ?? undefined, aiDailyLimit: formData.get("aiDailyLimit") ?? undefined });
   if (!parsed.success) redirect("/dashboard?tab=admin&sub=config&error=invalid");
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("platform_settings")
-    .update({ brand_color: parsed.data.brandColor.toUpperCase(), ai_proposal_count: parsed.data.aiProposalCount, updated_at: new Date().toISOString() })
-    .eq("id", true)
-    .select("id");
+  const values = { brand_color: parsed.data.brandColor.toUpperCase(), ai_proposal_count: parsed.data.aiProposalCount, updated_at: new Date().toISOString() };
+  let { data, error } = await supabase.from("platform_settings").update({ ...values, ai_daily_limit: parsed.data.aiDailyLimit }).eq("id", true).select("id");
+  // before migration 0030 the daily limit cannot be saved: the rest still is
+  if (error?.code === "42703" || error?.code === "PGRST204") ({ data, error } = await supabase.from("platform_settings").update(values).eq("id", true).select("id"));
   if (error?.code === "42P01" || error?.code === "PGRST205") redirect("/dashboard?tab=admin&sub=config&error=needMigration");
   if (error || !data || data.length !== 1) redirect("/dashboard?tab=admin&sub=config&error=generic");
   revalidateTag(PLATFORM_SETTINGS_TAG, "max");

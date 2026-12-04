@@ -107,5 +107,5 @@ DATA (from the application):
 ${data}
 DATA>>>`;
 
-const chatInput = `Propose 3 formats.\n\nOrganizer's wish:\n<<<WISH\n${wish || '(no wish given)'}\nWISH>>>`;
+const chatInput = `Propose ${count} format${count === 1 ? '' : 's'}.\n\nOrganizer's wish:\n<<<WISH\n${wish || '(no wish given)'}\nWISH>>>`;
 return [{ json: { systemMessage, chatInput } }];

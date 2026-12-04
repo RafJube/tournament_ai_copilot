@@ -3,15 +3,21 @@ import { brandCss, DEFAULT_SETTINGS, detectLogoType, normalizeSettings, platform
 
 describe("platform settings", () => {
   it("accepts a hex colour and 1 to 5 proposals", () => {
-    expect(platformSettingsSchema.safeParse({ brandColor: "#0d1c2d", aiProposalCount: "4" }).success).toBe(true);
-    expect(platformSettingsSchema.safeParse({ brandColor: "red", aiProposalCount: 3 }).success).toBe(false);
-    expect(platformSettingsSchema.safeParse({ brandColor: "#0D1C2D", aiProposalCount: 0 }).success).toBe(false);
-    expect(platformSettingsSchema.safeParse({ brandColor: "#0D1C2D", aiProposalCount: 6 }).success).toBe(false);
+    expect(platformSettingsSchema.safeParse({ brandColor: "#0d1c2d", aiProposalCount: "4", aiDailyLimit: 10 }).success).toBe(true);
+    expect(platformSettingsSchema.safeParse({ brandColor: "red", aiProposalCount: 3, aiDailyLimit: 5 }).success).toBe(false);
+    expect(platformSettingsSchema.safeParse({ brandColor: "#0D1C2D", aiProposalCount: 0, aiDailyLimit: 5 }).success).toBe(false);
+    expect(platformSettingsSchema.safeParse({ brandColor: "#0D1C2D", aiProposalCount: 6, aiDailyLimit: 5 }).success).toBe(false);
+  });
+  it("limits the daily AI requests to 1-100", () => {
+    const base = { brandColor: "#0D1C2D", aiProposalCount: 3 };
+    expect(platformSettingsSchema.safeParse({ ...base, aiDailyLimit: 0 }).success).toBe(false);
+    expect(platformSettingsSchema.safeParse({ ...base, aiDailyLimit: 101 }).success).toBe(false);
+    expect(platformSettingsSchema.safeParse({ ...base, aiDailyLimit: 100 }).success).toBe(true);
   });
   it("falls back to the defaults when the row is missing or wrong", () => {
     expect(normalizeSettings(null)).toEqual(DEFAULT_SETTINGS);
     expect(normalizeSettings({ brand_color: "nope", ai_proposal_count: 3 })).toEqual(DEFAULT_SETTINGS);
-    expect(normalizeSettings({ brand_color: "#112233", ai_proposal_count: 5 })).toEqual({ brandColor: "#112233", aiProposalCount: 5, logoVersion: 0 });
+    expect(normalizeSettings({ brand_color: "#112233", ai_proposal_count: 5 })).toEqual({ brandColor: "#112233", aiProposalCount: 5, aiDailyLimit: 5, logoVersion: 0 });
   });
   it("picks a readable text colour", () => {
     expect(readableOn("#0D1C2D")).toBe("#ffffff");

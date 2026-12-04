@@ -21,10 +21,10 @@ for f in migrations/*.sql; do echo "migration: $f"; "${PSQL[@]}" -f "$f"; done
 # the tournament seed must be re-runnable (it replaces the demo tournament)
 "${PSQL[@]}" -f seed_tournament.sql
 "${PSQL[@]}" -f tests/rls.test.sql
-# demo tournaments seed (own stage: the RLS tests above assert exact counts). The owner account must exist first.
-OWNER_EMAIL="$(sed -n "s/.*c_owner_email constant text := '\([^']*\)'.*/\1/p" seed_demo_tournaments.sql)"
-[ -n "$OWNER_EMAIL" ] || { echo "owner e-mail not found in seed_demo_tournaments.sql"; exit 1; }
-"${PSQL[@]}" -c "insert into auth.users (id, email, raw_user_meta_data) select '00000000-0000-0000-0000-00000000a0b1', '$OWNER_EMAIL', '{}' where not exists (select 1 from auth.users where lower(email) = lower('$OWNER_EMAIL'))"
+# demo tournaments seed (own stage: the RLS tests above assert exact counts). The owner account (a fixed id) must exist first.
+OWNER_ID="$(sed -n "s/.*c_owner constant uuid := '\([^']*\)'.*/\1/p" seed_demo_tournaments.sql)"
+[ -n "$OWNER_ID" ] || { echo "owner id not found in seed_demo_tournaments.sql"; exit 1; }
+"${PSQL[@]}" -c "insert into auth.users (id, email, raw_user_meta_data) select '$OWNER_ID', 'proprietaire-demo@demo.test', '{}' where not exists (select 1 from auth.users where id = '$OWNER_ID')"
 "${PSQL[@]}" -f seed_demo_tournaments.sql
 "${PSQL[@]}" -f seed_demo_tournaments.sql   # re-runnable
 "${PSQL[@]}" -f tests/seed_demo.test.sql

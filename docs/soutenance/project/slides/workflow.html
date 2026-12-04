@@ -1,0 +1,33 @@
+<section id="workflow" class="dark" data-transition="fade">
+<p class="eyebrow">Derrière l’IA · workflow n8n</p>
+<h2 class="title">Comment l’IA est alimentée, puis contrôlée</h2>
+<div class="src">
+<p class="src-label">L’application envoie une seule requête</p>
+<div class="src-row">
+<p class="src-chip"><b>1</b> Limites du sport et contraintes</p>
+<p class="src-chip"><b>2</b> Souhait (texte libre)</p>
+<p class="src-chip"><b>3</b> Champs du formulaire</p>
+<p class="src-chip"><b>4</b> Règles du sport par défaut</p>
+</div>
+</div>
+<svg class="down" aria-label="vers le webhook" viewBox="0 0 56 56" width="40" height="40" xmlns="http://www.w3.org/2000/svg"><path d="M28 8v32M14 28l14 14 14-14" fill="none" stroke="#F28C28" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<div class="chain">
+<div class="cn"><p class="cn-kind">1 · Webhook</p><h3>Reçoit</h3><p>Seule porte d’entrée. Vérifie le secret, puis passe la requête à Prepare.</p></div>
+<svg class="arrow" aria-label="puis" viewBox="0 0 56 56" width="40" height="40" xmlns="http://www.w3.org/2000/svg"><path d="M10 28h32M30 14l14 14-14 14" fill="none" stroke="#F28C28" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<div class="cn cn-wide"><p class="cn-kind">2 · Prepare (code)</p><h3>Valide, priorise, fabrique</h3><p><b>systemMessage</b> : consignes, ordre de priorité 1 → 4, sécurité, et les données 1, 3 et 4.</p><p><b>Message utilisateur</b> : le souhait 2, neutralisé.</p></div>
+<svg class="arrow" aria-label="puis" viewBox="0 0 56 56" width="40" height="40" xmlns="http://www.w3.org/2000/svg"><path d="M10 28h32M30 14l14 14-14 14" fill="none" stroke="#F28C28" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<div class="cn cn-ai"><p class="cn-kind">3 · AI Agent</p><h3>Propose</h3><p>Reçoit les deux messages et répond en texte contenant du JSON.</p></div>
+<svg class="arrow" aria-label="puis" viewBox="0 0 56 56" width="40" height="40" xmlns="http://www.w3.org/2000/svg"><path d="M10 28h32M30 14l14 14-14 14" fill="none" stroke="#F28C28" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<div class="cn"><p class="cn-kind">4 · Parse (code)</p><h3>Nettoie</h3><p>Extrait le JSON du texte, corrige les petites erreurs, signale une réponse tronquée.</p></div>
+</div>
+<p class="after-title">Ensuite, l’application revérifie chaque proposition</p>
+<div class="vrow">
+<p class="vchip"><span class="vname">Schéma strict</span><span class="vimpact v-refus">refusé</span></p>
+<p class="vchip"><span class="vname">Limites du sport</span><span class="vimpact v-fix">corrigée</span></p>
+<p class="vchip"><span class="vname">Pause minimale</span><span class="vimpact v-fix">corrigée</span></p>
+<p class="vchip"><span class="vname">Faisabilité</span><span class="vimpact v-warn">signalée</span></p>
+</div>
+<p class="after"><b>Quand l’organisateur valide un choix :</b> les réglages du tournoi sont enregistrés et les champs sont corrigés d’après le souhait.</p>
+<div class="foot"><span>Tournament AI Copilot</span><span>7</span></div>
+<aside>(≈ 60 s) Voici ce qu’il y a derrière le mot « IA ». Tout part de l’application, en une seule requête vers le webhook : les limites et contraintes (limites du sport, terrains, pause minimale), le souhait en texte libre, les champs du formulaire (équipes, dates, tours, durée) et les règles par défaut du sport. Aucune donnée personnelle n’est envoyée. Un : le webhook est la seule porte d’entrée ; il vérifie un secret. Deux : le nœud Prepare est du code, c’est lui qui décide. Il valide les données, neutralise le souhait, les range par ordre de priorité et fabrique deux messages : le systemMessage, qui contient les consignes, l’ordre de priorité, les règles de sécurité et les données, et le message utilisateur, qui ne contient que le souhait, délimité, pour que ce soit une donnée et jamais un ordre. L’ordre de priorité, c’est : un, les limites et contraintes, absolues ; deux, le souhait, qui prime sur les champs du formulaire ; trois, les champs du formulaire, qui sont des valeurs de départ ; quatre, les règles par défaut du sport. Trois : l’agent IA reçoit ces deux messages et répond avec des propositions. Quatre : le nœud Parse, lui aussi du code, nettoie cette réponse : l’IA renvoie du texte qui contient du JSON, parfois avec du texte autour, une virgule en trop ou une réponse coupée ; Parse extrait le JSON, corrige les petites erreurs et signale clairement ce qui est inutilisable. Ensuite, l’application ne fait pas confiance à ce résultat et revérifie chaque proposition. Schéma strict : si la structure est mauvaise, toute la réponse est refusée. Limites du sport et pause minimale, déjà données à l’IA dans le prompt : une valeur hors limites est corrigée, ramenée à la valeur permise, et la proposition reste. Faisabilité, calculée avec le vrai générateur de planning : si c’est trop long pour le créneau, la proposition est signalée ; elle n’est écartée que si elle est impossible. On a donc en général toujours les propositions demandées. Enfin, quand l’organisateur valide un choix, les réglages du tournoi sont enregistrés et les champs sont corrigés d’après le souhait, sans jamais descendre sous le nombre d’équipes déjà acceptées. L’IA n’écrit jamais en base. Le quota par compte a été présenté sur la slide de la stack.</aside>
+</section>
