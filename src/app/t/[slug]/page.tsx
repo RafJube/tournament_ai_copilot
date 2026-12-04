@@ -144,7 +144,7 @@ async function TournamentContent({ params, searchParams }: { params: PageProps<"
           standingGroups.length > 0 ? (
             <>
               <div className="flex justify-end"><LiveRefresh tournamentId={tournament.id} liveLabel={t.tournament.live} /></div>
-              {overall.length > 0 ? <OverallStandings rows={overall} criteria={tournament.standings?.overallRanking ?? ["points", "difference"]} labels={t.tournament.standings} /> : null}
+              {overall.length > 0 ? <OverallStandings rows={overall} poolOrder={tournament.pools.map((p) => p.id)} criteria={tournament.standings?.overallRanking ?? ["points", "difference"]} labels={t.tournament.standings} /> : null}
               <Standings groups={standingGroups} labels={t.tournament.standings} />
             </>
           ) : (

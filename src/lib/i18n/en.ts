@@ -295,7 +295,7 @@ export const en: Messages = {
     },
   },
   planning: {
-    nav: { teams: "Teams", fields: "Fields", pools: "Pools", schedule: "Schedule", scores: "Scores", settings: "Tournament", format: "AI format" },
+    nav: { teams: "Teams", fields: "Fields", pools: "Pools", schedule: "Matches", settings: "Tournament", format: "AI format" },
     poolPrefix: "Pool",
     fields: {
       title: "Fields",
@@ -360,6 +360,8 @@ export const en: Messages = {
       saveLive: "Save the current score",
       finish: "Finish the match",
       correct: "Correct the result",
+      saveCorrection: "Save the correction",
+      cancelCorrection: "Cancel",
       scoreOf: "Score of",
       setN: "Set {n}",
       setsHelp: "Points of each set: the sets won are derived from them.",
@@ -381,7 +383,7 @@ export const en: Messages = {
       },
     },
     schedule: {
-      title: "Schedule",
+      title: "Matches",
       generate: "Generate schedule",
       regenerate: "Regenerate schedule",
       clear: "Delete schedule",
@@ -391,7 +393,6 @@ export const en: Messages = {
       result: "Result",
       forfeitOf: "Forfeit by {team}",
       endLabel: { estimated: "Estimated end", finished: "Actual end", plain: "End" },
-      scoreLink: { enter: "Enter the score", view: "View the score" },
       startMatch: "Start the match",
       cancelMatch: "Cancel match",
       reinstate: "Reinstate",

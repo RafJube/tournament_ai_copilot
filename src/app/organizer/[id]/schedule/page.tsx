@@ -3,8 +3,7 @@ import { TournamentStatusBadge } from "@/components/tournament/status-badge";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { z } from "zod";
-import { canStartMatch, detectConflicts, isStartedMatch, matchDelayMinutes, type Conflict } from "@/domain";
-import Link from "next/link";
+import { canStartMatch, detectConflicts, entryConfig, isStartedMatch, matchDelayMinutes, resolveRules, type Conflict, type EntryConfig } from "@/domain";
 import { poolColor, poolColorMap } from "@/lib/poolColors";
 import { FlashToast } from "@/components/ui/flash-toast";
 import { OrganizerNav } from "@/components/organizer/organizer-nav";
@@ -16,6 +15,7 @@ import { loadPlanning, toDomainMatch } from "@/lib/organizer/load";
 import { FormatSummary } from "@/components/organizer/format-summary";
 import { FormatSyncNotice } from "@/components/organizer/format-sync";
 import { SortableSchedule } from "@/components/organizer/sortable-schedule";
+import { ScoreForm } from "@/components/organizer/score-form";
 import { saveResultAction } from "../scores/actions";
 import { cancelDelayAction, clearScheduleAction, delayMatchAction, generateScheduleAction, regenerateRemainingAction, relocateFieldMatchesAction, reorderSchedule, setMatchCancelledAction } from "./actions";
 
@@ -29,7 +29,6 @@ export default function SchedulePage({ params, searchParams }: PageProps<"/organ
   );
 }
 
-const inputClass = "h-8 rounded-md border bg-background px-2 text-sm";
 
 async function Content({ params, searchParams }: { params: PageProps<"/organizer/[id]/schedule">["params"]; searchParams: PageProps<"/organizer/[id]/schedule">["searchParams"] }) {
   const { t, locale } = await getI18n();
@@ -38,7 +37,12 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
   await requireTournamentRole(id, "organizer");
 
   const query = await searchParams;
+  // errors come from the planning actions (planning.errors) or from the score entry (scores.errors)
   const errorKey = (Object.keys(t.planning.errors) as (keyof typeof t.planning.errors)[]).find((k) => k === query.error);
+  const errorMatchId = typeof query.m === "string" ? query.m : null; // the card whose entry failed shows its own message
+  // only the score entry sends a match id along with its error (the planning actions' own messages stay as they are)
+  const scoreErrorKey = errorMatchId ? (Object.keys(t.planning.scores.errors) as (keyof typeof t.planning.scores.errors)[]).find((k) => k === query.error) : undefined;
+  const savedMatchId = typeof query.saved === "string" && query.saved !== "1" ? query.saved : null;
   const planning = await loadPlanning(id);
   const { tournament, pools, teams, fields, matches } = planning;
 
@@ -50,6 +54,12 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
   if (read.error?.code === "42703") read = await planning.supabase.from("matches").select("id, score_a, score_b").eq("tournament_id", id);
   const resultOf = new Map(((read.data ?? []) as ResultRow[]).map((r) => [r.id, r]));
   if (!tournament) notFound();
+  let cfg: EntryConfig | null = null;
+  try {
+    cfg = entryConfig(resolveRules(tournament.disciplineRules, tournament.rules));
+  } catch {
+    cfg = null;
+  }
 
   const teamName = new Map(teams.map((x) => [x.id, x.name]));
   const poolName = new Map(pools.map((x) => [x.id, x.name]));
@@ -63,11 +73,16 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
     const ids = "matchIds" in c ? c.matchIds : [c.matchId];
     return `${t.planning.schedule.conflictTypes[c.type]} : ${ids.map(label).join(" / ")}`;
   };
-  const hasMatches = matches.length > 0;
-  const poolColors = poolColorMap(pools.map((p) => p.id));
-  const domainMatches = matches.map(toDomainMatch);
   const { data: statusRow } = await planning.supabase.from("tournaments").select("status").eq("id", id).maybeSingle();
   const canStartHere = statusRow?.status === "open" || statusRow?.status === "running"; // not in a draft
+  const canEnterScores = canStartHere; // scores are not entered in a draft
+  const hasMatches = matches.length > 0;
+  const setsOf = (matchId: string) => { const v = resultOf.get(matchId)?.set_scores; return Array.isArray(v) ? (v as [number, number][]) : []; };
+  // the names are written once: in the score row when there is one, otherwise in the title
+  const showsScoreRow = (matchId: string, status: string) =>
+    cfg !== null && (status === "done" ? resultOf.get(matchId)?.score_a != null : status === "in_progress" && canEnterScores && !resultOf.get(matchId)?.forfeit_team_id);
+  const poolColors = poolColorMap(pools.map((p) => p.id));
+  const domainMatches = matches.map(toDomainMatch);
   const hasStarted = matches.some((m) => isStartedMatch(m.status));
   const count = (key: string) => (typeof query[key] === "string" && /^\d+$/.test(query[key] as string) ? Number(query[key]) : null);
   const delayed = count("delayed");
@@ -90,7 +105,9 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
       <FormatSummary tournamentId={id} planning={planning} />
       <FormatSyncNotice tournamentId={id} planning={planning} />
 
-      {errorKey ? <FlashToast kind="error" text={t.planning.errors[errorKey]} /> : null}
+      {errorKey && !scoreErrorKey ? <FlashToast kind="error" text={t.planning.errors[errorKey]} /> : null}
+      {scoreErrorKey ? <FlashToast kind="error" text={t.planning.scores.errors[scoreErrorKey]} /> : null}
+      {savedMatchId ? <FlashToast text={t.planning.scores.saved} /> : null}
       {Number.isInteger(relocated) && relocated > 0 ? <FlashToast text={(relocated === 1 ? t.planning.schedule.relocate.done : t.planning.schedule.relocate.doneMany).replace("{n}", String(relocated))} /> : null}
       {overDesiredEnd && endsAt && lastEnd ? (
         <p role="status" className="rounded-lg border border-amber-500/60 p-3 text-sm">
@@ -111,6 +128,8 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
         </section>
       ) : null}
       {query.saved === "1" ? <FlashToast text={t.planning.schedule.saved} /> : null}
+
+      {statusRow?.status === "draft" && hasMatches ? <p role="status" className="rounded-lg border p-3 text-sm">{t.planning.scores.draftNote}</p> : null}
 
       <div className="flex flex-col gap-2">
         <p className="text-sm text-muted-foreground">{t.planning.schedule.help}</p>
@@ -185,6 +204,7 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
                   </div>
                   <div className="flex min-w-0 flex-1 flex-col gap-2 p-3">
                   <div className="flex flex-col gap-2">
+                    {errorMatchId === m.id && scoreErrorKey ? <p role="alert" className="text-sm text-destructive">{t.planning.scores.errors[scoreErrorKey]}</p> : null}
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-bold">{fields.find((f) => f.id === m.field_id)?.name ?? t.planning.schedule.noField}</span>
                       <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${m.pool_id ? (poolColors.get(m.pool_id) ?? poolColor(null)).chip : poolColor(null).chip}`}>{m.pool_id ? poolName.get(m.pool_id) : t.tournament.unassigned}</span>
@@ -195,65 +215,64 @@ async function Content({ params, searchParams }: { params: PageProps<"/organizer
                         // one tag, tied to the declared delay: it disappears when the delay is cancelled
                         <span className="rounded-full bg-amber-500 px-2.5 py-0.5 text-xs font-bold text-white">{t.planning.schedule.delay.late} +{matchDelayMinutes(toDomainMatch(m))} min</span>
                       ) : null}
-                      {!cancelled ? (
-                        <Link href={`/organizer/${id}/scores#match-${m.id}`} className="ml-auto rounded-full border px-2.5 py-0.5 text-xs font-semibold underline-offset-4 hover:bg-muted hover:underline">
-                          {m.status === "done" ? t.planning.schedule.scoreLink.view : t.planning.schedule.scoreLink.enter} →
-                        </Link>
-                      ) : null}
                     </div>
-                    <p className={`font-display text-xl font-semibold leading-tight ${cancelled ? "line-through" : ""}`}>
-                      {a} <span className="font-sans text-sm font-normal text-muted-foreground">vs</span> {b}
-                    </p>
+                    {showsScoreRow(m.id, m.status) ? null : (
+                      <p className={`font-display text-xl font-semibold leading-tight ${cancelled ? "line-through" : ""}`}>
+                        {a} <span className="font-sans text-sm font-normal text-muted-foreground">vs</span> {b}
+                      </p>
+                    )}
                   </div>
-                  {m.status === "done" ? (
-                    // a finished match is history: its field, start and end are already in the header line; only the result is added
-                    <div className="flex flex-col gap-1 text-sm">
-                      {(() => {
-                        const r = resultOf.get(m.id);
-                        if (!r || r.score_a === null || r.score_b === null) return null;
-                        const sets = Array.isArray(r.set_scores) ? (r.set_scores as [number, number][]) : [];
-                        return (
-                          <>
-                            <p className="font-medium">
-                              <span className="font-normal text-muted-foreground">{t.planning.schedule.result} :</span> {a} <span className="tabular-nums">{r.score_a} – {r.score_b}</span> {b}
-                            </p>
-                            {sets.length > 0 ? <p className="text-xs tabular-nums text-muted-foreground">{sets.map(([x, y]) => `${x}-${y}`).join(" · ")}</p> : null}
-                            {r.forfeit_team_id ? (
-                              <p className="text-xs font-semibold text-destructive">{t.planning.schedule.forfeitOf.replace("{team}", r.forfeit_team_id === m.team_a ? a : b)}</p>
-                            ) : null}
-                          </>
-                        );
-                      })()}
-                    </div>
+                  {m.status === "done" && showsScoreRow(m.id, "done") ? (
+                    // a finished match: its result in the layout of the entry, editable only after "Corriger"
+                    <>
+                      <ScoreForm
+                        tournamentId={id} matchId={m.id} nameA={a} nameB={b} cfg={cfg!} status="done"
+                        scoreA={resultOf.get(m.id)?.score_a ?? null} scoreB={resultOf.get(m.id)?.score_b ?? null}
+                        sets={setsOf(m.id)} labels={t.planning.scores}
+                        locked={!canEnterScores || !!resultOf.get(m.id)?.forfeit_team_id}
+                      />
+                      {resultOf.get(m.id)?.forfeit_team_id ? (
+                        <p className="text-xs font-semibold text-destructive">{t.planning.schedule.forfeitOf.replace("{team}", resultOf.get(m.id)!.forfeit_team_id === m.team_a ? a : b)}</p>
+                      ) : null}
+                    </>
                   ) : null}
                   {canStartHere && m.status === "scheduled" && canStartMatch(domainMatches, m.id) ? (
                     // the next match of its field, the previous one is finished: it can be started right here
                     <form action={saveResultAction}>
                       <input type="hidden" name="tournamentId" value={id} />
                       <input type="hidden" name="matchId" value={m.id} />
-                      <input type="hidden" name="from" value="schedule" />
                       <Button type="submit" name="intent" value="start" size="sm">{t.planning.schedule.startMatch}</Button>
                     </form>
                   ) : null}
+                  {m.status === "in_progress" && showsScoreRow(m.id, "in_progress") ? (
+                    <ScoreForm
+                      tournamentId={id} matchId={m.id} nameA={a} nameB={b} cfg={cfg!} status="in_progress"
+                      scoreA={resultOf.get(m.id)?.score_a ?? null} scoreB={resultOf.get(m.id)?.score_b ?? null}
+                      sets={setsOf(m.id)} labels={t.planning.scores}
+                    />
+                  ) : null}
                   {m.status === "in_progress" ? (
-                    <form action={delayMatchAction} className="flex flex-wrap items-end gap-2" title={t.planning.schedule.delay.help}>
-                      <input type="hidden" name="tournamentId" value={id} />
-                      <input type="hidden" name="matchId" value={m.id} />
-                      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-                        {t.planning.schedule.delay.label}
-                        <input type="number" name="minutes" min={1} max={1440} step={1} defaultValue={10} required className={`${inputClass} w-20`} />
-                      </label>
-                      <Button type="submit" size="sm" variant="outline">{t.planning.schedule.delay.button}</Button>
-                    </form>
+                    // delay management: one discreet line (declare a delay, cancel it)
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t pt-2 text-xs text-muted-foreground">
+                      <form action={delayMatchAction} className="flex items-center gap-1.5" title={t.planning.schedule.delay.help}>
+                        <input type="hidden" name="tournamentId" value={id} />
+                        <input type="hidden" name="matchId" value={m.id} />
+                        <label className="flex items-center gap-1.5">
+                          {t.planning.schedule.delay.label}
+                          <input type="number" name="minutes" min={1} max={1440} step={1} defaultValue={10} required className="h-6 w-14 rounded border bg-background px-1.5 text-xs" />
+                        </label>
+                        <button type="submit" className="rounded border px-2 py-0.5 font-medium hover:bg-muted hover:text-foreground">{t.planning.schedule.delay.button}</button>
+                      </form>
+                      {matchDelayMinutes(toDomainMatch(m)) > 0 ? (
+                        <form action={cancelDelayAction}>
+                          <input type="hidden" name="tournamentId" value={id} />
+                          <input type="hidden" name="matchId" value={m.id} />
+                          <button type="submit" className="underline-offset-4 hover:text-foreground hover:underline">{t.planning.schedule.delay.cancel}</button>
+                        </form>
+                      ) : null}
+                    </div>
                   ) : null}
-                  {m.status === "in_progress" && matchDelayMinutes(toDomainMatch(m)) > 0 ? (
-                    <form action={cancelDelayAction}>
-                      <input type="hidden" name="tournamentId" value={id} />
-                      <input type="hidden" name="matchId" value={m.id} />
-                      <Button type="submit" size="sm" variant="outline">{t.planning.schedule.delay.cancel}</Button>
-                    </form>
-                  ) : null}
-                  {m.status !== "done" ? (
+                  {m.status !== "done" && m.status !== "in_progress" ? (
                   <form action={setMatchCancelledAction}>
                     <input type="hidden" name="tournamentId" value={id} />
                     <input type="hidden" name="matchId" value={m.id} />

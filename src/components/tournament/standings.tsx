@@ -12,12 +12,12 @@ export function Standings({ groups, labels }: { groups: PoolStandings[]; labels:
   return (
     <div className="grid gap-5 lg:grid-cols-2">
       {groups.map((group, groupIndex) => (
-        <section key={group.poolId} className="flex flex-col gap-2 rounded-2xl border bg-card p-4 shadow-sm">
-          <h3 className="flex items-center gap-2 font-display text-2xl font-bold">
-            <span aria-hidden className={`size-3.5 rounded-full ${poolColor(groupIndex).dot}`} />
-            {group.poolName}
-          </h3>
-          <div className="overflow-x-auto">
+        <section key={group.poolId} className="flex flex-col overflow-hidden rounded-2xl border bg-card shadow-sm">
+          {/* the colour of the pool tag, as on every other screen */}
+          <header className={`px-4 py-2 ${poolColor(groupIndex).header}`}>
+            <h3 className="font-display text-2xl font-bold">{group.poolName}</h3>
+          </header>
+          <div className="overflow-x-auto p-4">
             <table className="w-full text-base">
               <thead className="text-xs text-muted-foreground">
                 <tr className="border-b">
@@ -55,7 +55,8 @@ export function Standings({ groups, labels }: { groups: PoolStandings[]; labels:
 }
 
 // Overall ranking of the whole tournament (organizer's option): one table, every team, with its pool.
-export function OverallStandings({ rows, criteria, labels }: { rows: OverallRow[]; criteria: readonly string[]; labels: Messages["tournament"]["standings"] }) {
+export function OverallStandings({ rows, criteria, poolOrder, labels }: { rows: OverallRow[]; criteria: readonly string[]; poolOrder: readonly string[]; labels: Messages["tournament"]["standings"] }) {
+  const poolIndexOf = new Map(poolOrder.map((id, index) => [id, index]));
   const names = labels.overallCriteria as Record<string, string>;
   const order = criteria.map((key) => names[key] ?? key).join(", ");
   return (
@@ -81,7 +82,7 @@ export function OverallStandings({ rows, criteria, labels }: { rows: OverallRow[
               <tr key={row.teamId} className={`border-b last:border-0 ${row.overallRank === 1 ? "bg-sun/15" : ""}`}>
                 <td className="px-2 py-2 text-left font-display text-lg font-bold tabular-nums">{row.overallRank}{row.tied ? "=" : ""}</td>
                 <td className="px-1 py-2 text-left font-medium">{row.teamName}</td>
-                <td className="px-1 py-2 text-left text-muted-foreground">{row.poolName}</td>
+                <td className="px-1 py-2 text-left"><span className={`rounded-full px-2 py-0.5 text-xs font-bold ${poolColor(poolIndexOf.get(row.poolId)).chip}`}>{row.poolName}</span></td>
                 <td className="px-1 py-2 text-right tabular-nums">{row.played}</td>
                 <td className="px-1 py-2 text-right tabular-nums">{row.wins}</td>
                 <td className="px-1 py-2 text-right tabular-nums">{row.draws}</td>

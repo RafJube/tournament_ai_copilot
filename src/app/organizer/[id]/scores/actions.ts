@@ -7,8 +7,9 @@ import { entryConfig, maxSets, parseCount, resolveRules, validateEntry } from "@
 import { requireTournamentRole } from "@/lib/auth/guards";
 import { loadPlanning } from "@/lib/organizer/load";
 
-const base = (id: string) => `/organizer/${id}/scores`;
-const failScores = (id: string, key: string, matchId?: string): never =>
+// scores are entered on the merged "Les matchs" page (/schedule)
+const base = (id: string) => `/organizer/${id}/schedule`;
+const fail = (id: string, key: string, matchId?: string): never =>
   redirect(`${base(id)}?error=${key}${matchId ? `&m=${matchId}` : ""}${matchId ? `#match-${matchId}` : ""}`);
 
 const schema = z.object({
@@ -27,10 +28,6 @@ export async function saveResultAction(formData: FormData) {
   });
   if (!parsed.success) redirect("/dashboard");
   const { tournamentId, matchId, intent } = parsed.data;
-  // started from the Planning: the page comes back to the Planning (errors there use the planning messages)
-  const fromSchedule = formData.get("from") === "schedule";
-  const fail = (id: string, key: string, anchor?: string): never =>
-    fromSchedule ? redirect(`/organizer/${id}/schedule?error=${key === "needMigration" ? "missingMigration" : "generic"}${anchor ? `#match-${anchor}` : ""}`) : failScores(id, key, anchor);
   await requireTournamentRole(tournamentId, "organizer");
 
   const { supabase, tournament, matches } = await loadPlanning(tournamentId);
@@ -82,7 +79,6 @@ export async function saveResultAction(formData: FormData) {
   if (error || !data || data.length !== 1) fail(tournamentId, "generic", matchId);
 
   revalidatePath(base(tournamentId));
-  revalidatePath(`/organizer/${tournamentId}/schedule`);
   revalidatePath(`/t/${tournament!.slug}`);
-  redirect(fromSchedule ? `/organizer/${tournamentId}/schedule#match-${matchId}` : `${base(tournamentId)}?saved=${matchId}#match-${matchId}`);
+  redirect(`${base(tournamentId)}?saved=${matchId}#match-${matchId}`);
 }

@@ -1,3 +1,4 @@
+import { AutoFilterForm } from "@/components/ui/auto-filter-form";
 import Link from "next/link";
 import { Suspense } from "react";
 import { Button } from "@/components/ui/button";
@@ -53,7 +54,7 @@ async function TournamentList({ searchParams }: { searchParams: PageProps<"/">["
   return (
     <>
       {/* plain GET form: works without JavaScript, the filters live in the URL (shareable) */}
-      <form method="get" className="grid gap-3 rounded-2xl border bg-card p-4 shadow-sm sm:grid-cols-[minmax(0,1.6fr)_repeat(3,minmax(0,1fr))_auto] sm:items-end">
+      <AutoFilterForm className="grid gap-3 rounded-2xl border bg-card p-4 shadow-sm sm:grid-cols-[minmax(0,1.6fr)_repeat(3,minmax(0,1fr))_auto] sm:items-end">
         <label className="flex flex-col gap-1 text-sm font-semibold text-muted-foreground">
           {t.home.search}
           <input name="q" defaultValue={filters.q} placeholder={t.home.searchPlaceholder} className={fieldClass} />
@@ -80,10 +81,10 @@ async function TournamentList({ searchParams }: { searchParams: PageProps<"/">["
           </select>
         </label>
         <div className="flex gap-2 whitespace-nowrap">
-          <Button type="submit" className="h-11 px-5">{t.home.apply}</Button>
+          <noscript><Button type="submit" className="h-11 px-5">{t.home.apply}</Button></noscript>
           {active ? <Button variant="outline" className="h-11" nativeButton={false} render={<Link href="/" />}>{t.home.reset}</Button> : null}
         </div>
-      </form>
+      </AutoFilterForm>
 
       {groups.length === 0 ? <p className="rounded-xl bg-muted p-8 text-center text-muted-foreground">{t.home.noResult}</p> : null}
 

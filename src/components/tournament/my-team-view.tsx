@@ -1,4 +1,6 @@
+import { AutoFilterForm } from "@/components/ui/auto-filter-form";
 import { formatDate, formatTime } from "@/lib/format";
+import { poolColor } from "@/lib/poolColors";
 import { getI18n } from "@/lib/i18n/server";
 import type { PublicTournament } from "@/lib/tournaments/public";
 import { MatchCard } from "./matches-view";
@@ -15,14 +17,16 @@ export async function MyTeamView({ tournament, teamId, groups }: { tournament: P
   const poolName = new Map(tournament.pools.map((p) => [p.id, p.name]));
   const poolIndex = new Map(tournament.pools.map((p, i) => [p.id, i]));
   let rank = "";
+  let rankPoolId: string | null = null;
   for (const g of groups) {
     const row = g.rows.find((r) => r.teamId === team?.id);
     if (row) rank = t.tournament.myTeam.rankIn.replace("{rank}", String(row.rank)).replace("{pool}", g.poolName);
+    if (row) rankPoolId = g.poolId;
   }
 
   return (
     <div className="flex flex-col gap-4">
-      <form method="get" className="flex flex-wrap items-end gap-3">
+      <AutoFilterForm className="flex flex-wrap items-end gap-3">
         <input type="hidden" name="tab" value="myteam" />
         <label className="flex flex-col gap-1 text-sm font-semibold text-muted-foreground">
           {t.tournament.myTeam.choose}
@@ -31,8 +35,8 @@ export async function MyTeamView({ tournament, teamId, groups }: { tournament: P
             {teams.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
           </select>
         </label>
-        <button type="submit" className="h-11 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground">{t.tournament.filters.apply}</button>
-      </form>
+        <noscript><button type="submit" className="h-11 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground">{t.tournament.filters.apply}</button></noscript>
+      </AutoFilterForm>
 
       {!team ? (
         <p className="rounded-xl bg-muted p-8 text-center text-muted-foreground">{t.tournament.myTeam.chooseHelp}</p>
@@ -47,14 +51,15 @@ export async function MyTeamView({ tournament, teamId, groups }: { tournament: P
                 </p>
                 <p className="mt-2 text-white/80">
                   {t.tournament.myTeam.vs} <b className="text-white">{opponent(next)}</b>
-                  {rank ? ` · ${rank}` : ""}
+                  {rank ? " · " : ""}
+                  {rank ? <span className={`rounded-full px-2 py-0.5 text-sm font-bold ${poolColor(rankPoolId ? poolIndex.get(rankPoolId) : null).chip}`}>{rank}</span> : null}
                 </p>
                 <p className="text-sm text-white/60">{formatDate(next.startsAt, locale)}</p>
               </>
             ) : (
               <>
                 <p className="font-display text-3xl font-extrabold">{mine.length ? t.tournament.myTeam.noneLeft : t.tournament.myTeam.noMatches}</p>
-                {rank ? <p className="mt-1 text-white/80">{rank}</p> : null}
+                {rank ? <p className="mt-1"><span className={`rounded-full px-2 py-0.5 text-sm font-bold ${poolColor(rankPoolId ? poolIndex.get(rankPoolId) : null).chip}`}>{rank}</span></p> : null}
               </>
             )}
           </div>

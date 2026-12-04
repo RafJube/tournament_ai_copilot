@@ -1,57 +1,66 @@
-import { formatTime } from "@/lib/format";
+import { AutoFilterForm } from "@/components/ui/auto-filter-form";
+import { ScoreBoxes, ScoreLine } from "@/components/match/score-line";
+import { formatShortDate, formatTime } from "@/lib/format";
 import { poolColor } from "@/lib/poolColors";
 import { getI18n } from "@/lib/i18n/server";
 import type { PublicTournament } from "@/lib/tournaments/public";
 
 type Match = PublicTournament["matches"][number];
 
-// score line of a match; the points of each set, when recorded, are shown under it
-export function MatchCard({ m, highlight, poolName, poolIndex }: { m: Match; highlight?: string; poolName?: string; poolIndex?: number | null }) {
+// Same card as the organizer's "Les matchs": a time panel (navy to play, orange live, grey finished) and, beside it,
+// the field / pool / status tags and the score line. The points of each set, when recorded, are shown under it.
+export async function MatchCard({ m, highlight, poolName, poolIndex }: { m: Match; highlight?: string; poolName?: string; poolIndex?: number | null }) {
+  const { t, locale } = await getI18n();
   const finished = m.status === "done";
   const live = m.status === "in_progress";
+  const cancelled = m.status === "cancelled";
   const showScore = (finished || live) && m.scoreA !== null && m.scoreB !== null;
   const aWins = finished && showScore && m.scoreA! > m.scoreB!;
   const bWins = finished && showScore && m.scoreB! > m.scoreA!;
   const name = (n: string, id: string) =>
     id === highlight ? <mark className="rounded bg-sun/40 px-1 text-foreground">{n}</mark> : n;
+  const end = finished ? (m.finishedAt ?? m.endsAt) : m.endsAt;
+  const endLabel = cancelled ? null : finished ? (m.finishedAt ? t.planning.schedule.endLabel.finished : t.planning.schedule.endLabel.plain) : t.planning.schedule.endLabel.estimated;
   return (
     <article
-      className={`flex flex-col gap-2 rounded-xl border bg-card p-3 ${live ? "border-court ring-1 ring-court" : ""} ${m.status === "cancelled" ? "opacity-60" : ""}`}
+      className={`flex overflow-hidden rounded-xl border bg-card shadow-sm ${live ? "border-court ring-1 ring-court" : ""} ${cancelled ? "opacity-60" : ""}`}
     >
-      <div className="flex items-center justify-between gap-2 text-xs font-semibold text-muted-foreground">
-        <span className="flex flex-wrap items-center gap-1.5">
-          {m.fieldName ? <span>{m.fieldName}</span> : null}
-          {poolName ? <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${poolColor(poolIndex).chip}`}>{poolName}</span> : null}
-          {!m.fieldName && !poolName ? "—" : null}
-        </span>
-        <span className="flex items-center gap-1">
-          {m.delayMinutes > 0 ? <DelayTag minutes={m.delayMinutes} /> : null}
+      <div
+        className={`flex w-24 shrink-0 flex-col items-center justify-center gap-0.5 px-2 py-3 text-center ${
+          live ? "bg-court text-white" : m.status === "scheduled" ? "bg-navy text-white" : "bg-muted text-muted-foreground"
+        }`}
+      >
+        <span className="text-[11px] font-semibold uppercase tracking-wide opacity-80">{formatShortDate(m.startsAt, locale)}</span>
+        <span className="font-display text-3xl font-bold leading-none tabular-nums">{formatTime(m.startsAt, locale)}</span>
+        <span className="font-display text-lg font-semibold leading-none tabular-nums opacity-90">→ {formatTime(end, locale)}</span>
+        {endLabel ? <span className="text-[10px] font-medium uppercase tracking-wide opacity-75">{endLabel}</span> : null}
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-2 p-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {m.fieldName ? <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-bold">{m.fieldName}</span> : null}
+          {poolName ? <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${poolColor(poolIndex).chip}`}>{poolName}</span> : null}
           <MatchChip status={m.status} />
-        </span>
+          {m.delayMinutes > 0 ? <DelayTag minutes={m.delayMinutes} /> : null}
+        </div>
+        {showScore ? (
+          <ScoreLine nameA={name(m.teamA, m.teamAId)} nameB={name(m.teamB, m.teamBId)} aWins={aWins} bWins={bWins}>
+            {/* the final score first; the points of each set, smaller, underneath */}
+            <div className="flex shrink-0 flex-col items-center gap-1">
+              <ScoreBoxes a={m.scoreA} b={m.scoreB} aWins={aWins} bWins={bWins} />
+              {m.sets && m.sets.length > 0 ? (
+                <p className="text-xs tabular-nums text-muted-foreground">{m.sets.map(([a, b]) => `${a}-${b}`).join(" · ")}</p>
+              ) : null}
+            </div>
+          </ScoreLine>
+        ) : (
+          <p className={`font-display text-xl font-semibold leading-tight ${cancelled ? "line-through" : ""}`}>
+            {name(m.teamA, m.teamAId)} <span className="font-sans text-sm font-normal text-muted-foreground">vs</span> {name(m.teamB, m.teamBId)}
+          </p>
+        )}
+        {m.forfeitTeamId ? <ForfeitNote teamName={m.forfeitTeamId === m.teamAId ? m.teamA : m.teamB} /> : null}
       </div>
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 text-[17px]">
-        <span className={`truncate ${aWins ? "font-bold" : ""} ${m.status === "cancelled" ? "line-through" : ""}`}>{name(m.teamA, m.teamAId)}</span>
-        <span className="text-right font-display text-xl font-bold tabular-nums">{showScore ? m.scoreA : ""}</span>
-        <span className={`truncate ${bWins ? "font-bold" : ""} ${m.status === "cancelled" ? "line-through" : ""}`}>{name(m.teamB, m.teamBId)}</span>
-        <span className="text-right font-display text-xl font-bold tabular-nums">{showScore ? m.scoreB : ""}</span>
-      </div>
-      {m.status !== "cancelled" ? <EndLine m={m} /> : null}
-      {m.forfeitTeamId ? <ForfeitNote teamName={m.forfeitTeamId === m.teamAId ? m.teamA : m.teamB} /> : null}
-      {m.sets && m.sets.length > 0 ? (
-        <p className="text-xs tabular-nums text-muted-foreground">{m.sets.map(([a, b]) => `${a}-${b}`).join(" · ")}</p>
-      ) : null}
     </article>
   );
-}
-
-// end of the match: the real moment when finished, otherwise an ESTIMATE (planned end, pushed back by any delay)
-async function EndLine({ m }: { m: Match }) {
-  const { t, locale } = await getI18n();
-  const text =
-    m.status === "done"
-      ? m.finishedAt ? t.tournament.endFinished.replace("{time}", formatTime(m.finishedAt, locale)) : t.tournament.endPlain.replace("{time}", formatTime(m.endsAt, locale))
-      : t.tournament.endEstimated.replace("{time}", formatTime(m.endsAt, locale));
-  return <p className="text-xs text-muted-foreground">{text}</p>;
 }
 
 async function ForfeitNote({ teamName }: { teamName: string }) {
@@ -61,7 +70,7 @@ async function ForfeitNote({ teamName }: { teamName: string }) {
 
 async function DelayTag({ minutes }: { minutes: number }) {
   const { t } = await getI18n();
-  return <span className="rounded-full border border-amber-500 px-2 py-0.5 text-xs font-bold text-amber-700 dark:text-amber-400">{t.tournament.delayTag.replace("{n}", String(minutes))}</span>;
+  return <span className="rounded-full bg-amber-500 px-2.5 py-0.5 text-xs font-bold text-white">{t.tournament.delayTag.replace("{n}", String(minutes))}</span>;
 }
 
 async function MatchChip({ status }: { status: Match["status"] }) {
@@ -71,26 +80,22 @@ async function MatchChip({ status }: { status: Match["status"] }) {
     : status === "in_progress" ? "bg-court text-white"
     : status === "cancelled" ? "bg-destructive/10 text-destructive"
     : "bg-accent text-accent-foreground";
-  return <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${style}`}>{t.tournament.matchStatus[status]}</span>;
+  return <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${style}`}>{t.tournament.matchStatus[status]}</span>;
 }
 
-// matches grouped by start time, like a scoreboard: big time on the left, cards on the right
+// the matches in start order, one card each (the time is on the card)
 export async function MatchesView({ tournament, teamId, hidePlayed }: { tournament: PublicTournament; teamId: string; hidePlayed: boolean }) {
-  const { t, locale } = await getI18n();
+  const { t } = await getI18n();
   const poolName = new Map(tournament.pools.map((p) => [p.id, p.name]));
   const poolIndex = new Map(tournament.pools.map((p, i) => [p.id, i]));
   const teams = [...tournament.pools.flatMap((p) => p.teams), ...tournament.unassignedTeams].sort((a, b) => a.name.localeCompare(b.name));
 
-  const nowKey = tournament.matches.find((m) => m.status === "in_progress")?.startsAt
-    ?? tournament.matches.find((m) => m.status === "scheduled")?.startsAt;
   let visible = tournament.matches.filter((m) => !teamId || m.teamAId === teamId || m.teamBId === teamId);
   if (hidePlayed) visible = visible.filter((m) => m.status !== "done");
-  const slots = new Map<string, Match[]>();
-  for (const m of visible) slots.set(m.startsAt, [...(slots.get(m.startsAt) ?? []), m]);
 
   return (
     <div className="flex flex-col gap-4">
-      <form method="get" className="flex flex-wrap items-end gap-3">
+      <AutoFilterForm className="flex flex-wrap items-end gap-3">
         <input type="hidden" name="tab" value="matches" />
         <label className="flex flex-col gap-1 text-sm font-semibold text-muted-foreground">
           {t.tournament.filters.team}
@@ -103,27 +108,16 @@ export async function MatchesView({ tournament, teamId, hidePlayed }: { tourname
           <input type="checkbox" name="hide" value="1" defaultChecked={hidePlayed} className="size-4 accent-court" />
           {t.tournament.filters.hidePlayed}
         </label>
-        <button type="submit" className="h-11 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground">{t.tournament.filters.apply}</button>
-      </form>
+        <noscript><button type="submit" className="h-11 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground">{t.tournament.filters.apply}</button></noscript>
+      </AutoFilterForm>
 
       {tournament.matches.length === 0 ? <p className="rounded-xl bg-muted p-8 text-center text-muted-foreground">{t.tournament.noMatches}</p> : null}
 
-      {[...slots.entries()].map(([start, items]) => {
-        const isNow = tournament.status === "running" && start === nowKey;
-        return (
-          <section key={start} className="grid gap-2 border-t pt-4 sm:grid-cols-[96px_minmax(0,1fr)] sm:gap-4">
-            <div className={`font-display text-3xl font-bold leading-none ${isNow ? "text-court" : ""}`}>
-              {formatTime(start, locale)}
-              {isNow ? <small className="mt-1 block font-sans text-xs font-semibold">{t.tournament.slotNow}</small> : null}
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {items.map((m) => (
-                <MatchCard key={m.id} m={m} highlight={teamId} poolName={m.poolId ? poolName.get(m.poolId) : undefined} poolIndex={m.poolId ? poolIndex.get(m.poolId) : null} />
-              ))}
-            </div>
-          </section>
-        );
-      })}
+      <div className="grid gap-3 lg:grid-cols-2">
+        {visible.map((m) => (
+          <MatchCard key={m.id} m={m} highlight={teamId} poolName={m.poolId ? poolName.get(m.poolId) : undefined} poolIndex={m.poolId ? poolIndex.get(m.poolId) : null} />
+        ))}
+      </div>
     </div>
   );
 }

@@ -79,14 +79,20 @@ export async function rebuildSchedule(tournamentId: string): Promise<PlanningFai
   const asMatches = planned.map((p, i) => ({ ...p, id: `new-${i}`, status: "scheduled" as const }));
   if (detectConflicts(asMatches).length > 0) return "conflict";
 
+  // ONE transaction (migration 0021): the old matches are deleted and the new ones inserted together, all or nothing
+  const rows = planned.map((p) => ({
+    pool_id: p.poolId, field_id: p.fieldId, team_a: p.teamA, team_b: p.teamB,
+    starts_at: p.startsAt.toISOString(), ends_at: p.endsAt.toISOString(),
+  }));
+  const replaced = await supabase.rpc("replace_schedule", { p_tournament_id: tournamentId, p_items: rows });
+  if (!replaced.error) return null;
+  if (replaced.error.message.includes("matches_started")) return "locked";
+  if (replaced.error.message.includes("team_overlap") || replaced.error.code === "23P01") return "conflict";
+  // transitional: before migration 0021 the function does not exist (PGRST202 / 42883): the former two-step write
+  if (replaced.error.code !== "PGRST202" && replaced.error.code !== "42883") return "generic";
   const removed = await supabase.from("matches").delete().eq("tournament_id", tournamentId);
   if (removed.error) return "generic";
-  const inserted = await supabase.from("matches").insert(
-    planned.map((p) => ({
-      tournament_id: tournamentId, pool_id: p.poolId, field_id: p.fieldId, team_a: p.teamA, team_b: p.teamB,
-      starts_at: p.startsAt.toISOString(), ends_at: p.endsAt.toISOString(),
-    })),
-  );
+  const inserted = await supabase.from("matches").insert(rows.map((r) => ({ tournament_id: tournamentId, ...r })));
   if (inserted.error) return "generic";
   return null;
 }

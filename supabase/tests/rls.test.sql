@@ -1268,3 +1268,43 @@ begin
   if r.planned_starts_at is not null or r.planned_ends_at is not null then raise exception 'FAIL T21b: delay reference kept after a re-layout'; end if;
   reset role;
 end $$;
+
+-- T22 replace_schedule: the whole schedule in one transaction, all or nothing ----------------------------------
+do $$
+declare
+  v_t uuid := gen_random_uuid(); f1 uuid := gen_random_uuid();
+  s1 uuid := gen_random_uuid(); s2 uuid := gen_random_uuid(); s3 uuid := gen_random_uuid();
+  n integer; k integer;
+begin
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000a001', true);
+  set local role authenticated;
+  insert into public.tournaments (id, slug, name, discipline_id, starts_at) values (v_t, 'replace-schedule-test', 'ReplaceSchedule', '00000000-0000-0000-0000-00000000d001', '2027-12-05 09:00+02');
+  insert into public.fields (id, tournament_id, name) values (f1, v_t, 'F1');
+  insert into public.teams (id, tournament_id, name, contact_email, status) values
+    (s1, v_t, 'A', 'a@demo.test', 'pending'), (s2, v_t, 'B', 'b@demo.test', 'pending'), (s3, v_t, 'C', 'c@demo.test', 'pending');
+
+  select public.replace_schedule(v_t, jsonb_build_array(
+    jsonb_build_object('field_id', f1, 'team_a', s1, 'team_b', s2, 'starts_at', '2027-12-05 09:00+02', 'ends_at', '2027-12-05 09:30+02'),
+    jsonb_build_object('field_id', f1, 'team_a', s1, 'team_b', s3, 'starts_at', '2027-12-05 09:40+02', 'ends_at', '2027-12-05 10:10+02'))) into n;
+  if n <> 2 then raise exception 'FAIL T22a: expected 2 matches, got %', n; end if;
+
+  -- a second call REPLACES (no duplicates)
+  select public.replace_schedule(v_t, jsonb_build_array(
+    jsonb_build_object('field_id', f1, 'team_a', s2, 'team_b', s3, 'starts_at', '2027-12-05 09:00+02', 'ends_at', '2027-12-05 09:30+02'))) into n;
+  select count(*) into k from public.matches where tournament_id = v_t;
+  if n <> 1 or k <> 1 then raise exception 'FAIL T22b: schedule not replaced (% / %)', n, k; end if;
+
+  -- all or nothing: an overlapping item makes the whole call fail and the previous schedule stays
+  begin perform public.replace_schedule(v_t, jsonb_build_array(
+      jsonb_build_object('field_id', f1, 'team_a', s1, 'team_b', s2, 'starts_at', '2027-12-05 09:00+02', 'ends_at', '2027-12-05 10:00+02'),
+      jsonb_build_object('field_id', f1, 'team_a', s1, 'team_b', s3, 'starts_at', '2027-12-05 09:30+02', 'ends_at', '2027-12-05 10:30+02')));
+    raise exception 'FAIL T22c: overlapping schedule accepted'; exception when exclusion_violation then null; end;
+  select count(*) into k from public.matches where tournament_id = v_t;
+  if k <> 1 then raise exception 'FAIL T22d: a refused replacement changed the schedule (% matches)', k; end if;
+
+  -- refused once a match is in progress
+  update public.matches set status = 'in_progress' where tournament_id = v_t;
+  begin perform public.replace_schedule(v_t, '[]'::jsonb);
+    raise exception 'FAIL T22e: schedule replaced while a match is in progress'; exception when check_violation then null; end;
+  reset role;
+end $$;

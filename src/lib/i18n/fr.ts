@@ -295,7 +295,7 @@ export const fr = {
     },
   },
   planning: {
-    nav: { teams: "Les équipes", fields: "Terrains", pools: "Poules", schedule: "Planning", scores: "Scores", settings: "Tournoi", format: "Format IA" },
+    nav: { teams: "Les équipes", fields: "Terrains", pools: "Poules", schedule: "Les matchs", settings: "Tournoi", format: "Format IA" },
     poolPrefix: "Poule",
     fields: {
       title: "Terrains",
@@ -360,6 +360,8 @@ export const fr = {
       saveLive: "Enregistrer le score en cours",
       finish: "Terminer le match",
       correct: "Corriger le résultat",
+      saveCorrection: "Enregistrer la correction",
+      cancelCorrection: "Annuler",
       scoreOf: "Score de",
       setN: "Manche {n}",
       setsHelp: "Points de chaque manche : le nombre de manches gagnées en est déduit.",
@@ -381,7 +383,7 @@ export const fr = {
       },
     },
     schedule: {
-      title: "Planning",
+      title: "Les matchs",
       generate: "Générer le planning",
       regenerate: "Regénérer le planning",
       clear: "Supprimer le planning",
@@ -391,7 +393,6 @@ export const fr = {
       result: "Résultat",
       forfeitOf: "Forfait de {team}",
       endLabel: { estimated: "Fin estimée", finished: "Fin réelle", plain: "Fin" },
-      scoreLink: { enter: "Saisir le score", view: "Voir le score" },
       startMatch: "Démarrer le match",
       cancelMatch: "Annuler le match",
       reinstate: "Rétablir",
